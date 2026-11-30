@@ -17,18 +17,24 @@ object LocalAdd : LocalAgent.Reader {
     override fun read(s: LocalAgent.Said): LocalAgent.Reply? {
         // The rate card's answer ("900 per 1000", or "ok" for the rate it showed): the message it asked about, read again with that rate.
         val rated = rateAnswer(s)
-        val back = rated?.first ?: followUp(s)
+        // "haan" to the app's own check before a save ("Save it again?"): the message it asked about, saved as said.
+        val sure = if (rated == null) confirmed(s) else null
+        val back = rated?.first ?: sure ?: followUp(s)
         val raw = back ?: s.raw
         val roman = if (back == null) s.roman else runCatching { Translit.toRoman(back) }.getOrDefault(back)
         val prepared = prepare(raw, roman)
-        val (said, rest) = Parser.extractDate(prepared, s.now).let { (d, cut) -> if (d != null && cut.trim() != prepared.trim()) d to cut else null to prepared }
-        val tokens = TOKEN.findAll(rest.lowercase(Locale.ROOT)).map { tokenOf(it.value) }.filter { it.isNotBlank() }.toList()
+        // "juma ko", "pichle itwar": a day, unless someone saved is called so.
+        val days = s.host.names().flatMap { it.lowercase(Locale.ROOT).split(' ') }.none { Parser.isWeekday(it) && it in words(prepared) }
+        val (said, rest) = Parser.extractDate(prepared, s.now, days).let { (d, cut) -> if (d != null && cut.trim() != prepared.trim()) d to cut else null to prepared }
+        val tokens = words(rest)
         if (tokens.isEmpty() || blocked(tokens)) return null
         val all = s.host.entries()
         // Urdu and Arabic script read letter by letter: the account's usual item is kept rather than the sound.
         val c = Ctx(s, all, if (raw.any { it in '\u0600'..'\u06FF' }) raw else null)
         c.date = said?.let { day(it) }
+        c.sure = sure != null
         c.last = s.justSaved.toSet().let { ids -> all.firstOrNull { it.id in ids && it.person.isNotBlank() }?.person }
+        c.shown = runCatching { JSONObject(s.previous).optJSONArray("persons") }.getOrNull()?.takeIf { it.length() == 1 }?.optString(0)?.ifBlank { null }
         val got = split(tokens).map { readClause(it, c) }
         if (got.any { it is Got.Lost }) return null
         got.firstOrNull { it is Got.Ask }?.let { return LocalAgent.Reply((it as Got.Ask).text) }
@@ -40,11 +46,14 @@ object LocalAdd : LocalAgent.Reader {
             return LocalAgent.Reply("")
         }
         if (saves.isEmpty()) return null
-        if (rated != null) saves.filter { noRate(it) }.forEach { it.put("rate", rated.second).put("per_1000", rated.third) }
+        if (sure != null) saves.forEach { it.put("again", true) }
+        else check(tokens, typed.containsMatchIn(raw), saves, c)?.let { return LocalAgent.Reply(it) }
         // A message that is one sale or work with no rate said: the chat asks for it every time, its card filled with the
         // last rate to keep or change (one person's rate may differ from another's). With more in the message (an advance
-        // too, a second thing), the last rate is used and only a rate never known is asked.
-        saves.filter { noRate(it) }.firstOrNull { saves.size == 1 || usualRate(it, c) == null }?.let { e ->
+        // too, a second thing), the last rate is used and only a rate never known is asked; the answer goes on that one.
+        val unrated = saves.filter { noRate(it) }.firstOrNull { saves.size == 1 || usualRate(it, c) == null }
+        if (rated != null) unrated?.put("rate", rated.second)?.put("per_1000", rated.third)
+        else unrated?.let { e ->
             val n = e.optDouble("qty", 0.0)
             val last = usualRate(e, c)?.let { " (last " + plain(it.rate) + (if (it.unit == "1000") " per 1000" else " each") + ")" }.orEmpty()
             return LocalAgent.Reply("What rate for " + plain(n) + " " + e.optString("item").ifBlank { "of them" } + last + "?")
@@ -92,7 +101,16 @@ object LocalAdd : LocalAgent.Reader {
         var lastKind: String? = null
         var lastGoods = false
         var lastWay: Char? = null
+        /** The goods of the last goods entry, and the rate said for them ("… 1000 ke hisab se phir 3000 aur banai"). */
+        var lastItem: String? = null
+        var lastRate: Pair<Double, Boolean>? = null
         var date: String? = null
+        /** The one person whose account the last look-up showed: "yahan 500 diye likh do" goes on it. */
+        var shown: String? = null
+        /** The person said yes to the app's own question about this message. */
+        var sure = false
+        /** What this message's entries so far add to each person's balance. */
+        val moved = mutableMapOf<String, Double>()
     }
 
     /** Who a word of the message is. */
@@ -111,32 +129,45 @@ object LocalAdd : LocalAgent.Reader {
         if (w.isEmpty()) return Got.Empty
         // "mere pas 10000 thay": money one had, not money that moved.
         if (w.any { it in haveWords } && w.any { it in beWords } && w.none { it in giveWords || it in getWords || it in spendWords }) return Got.Empty
+        val stated = statement(w)
         val isNew = w.any { it in newWords }
         val book = w.firstNotNullOfOrNull { bookWords[it] }
         val mentions = mutableListOf<Mention>()
         // "for kafeel", "kafeel ke liye": what the money was for, never a person.
         val forWords = forSpan(w)
+        // "maine hamid ke liye aslam ko 1000 diye": a saved person it was for; it goes on their account when someone with none was paid.
+        var forWho: Mention? = null
         var i = 0
         while (i < w.size) {
-            if (i in forWords) { i++; continue }
+            if (i in forWords) { if (forWho == null) forWho = saved(w, i, c) as? Mention; i++; continue }
             when (val found = person(w, i, c, isNew && book != null)) {
                 is Unsure -> return Got.Ask("Which " + found.word.replaceFirstChar { it.uppercase() } + " do you mean: " + listed(found.choices) + "?")
                 is Mention -> { mentions += found; c.last = found.name; i = found.to }
                 null -> i++
             }
         }
+        // "yahan 300 diye likh do", "500 received me daal do" with someone's account just shown: on that account.
+        if (mentions.isEmpty()) c.shown?.let { p -> here(w)?.let { at -> mentions += Mention(p, at, at + 1, null); c.last = p } }
         if (isNew && book != null) mentions.map { it.name }.distinct().filter { n -> c.fresh.values.contains(n) }.forEach { n ->
             if (c.setups.none { it.second == n }) c.setups += book to n
         }
+        forWho?.takeIf { m -> mentions.any { it.way == 'T' } && mentions.none { o -> o.name == m.name || c.names.any { it.first == o.name } } }?.let { mentions.add(0, it) }
         val used = mentions.flatMap { it.from until it.to }.toSet()
         val f = Flags(w)
-        val nums = numbers(w, used)
+        val read = numbers(w, used)
         val people = mentions.map { it.name }.distinct()
-        val way = mentions.firstNotNullOfOrNull { it.way }
+        val way = mentions.firstNotNullOfOrNull { it.way } ?: doer(w).takeIf { mentions.isNotEmpty() }
         val who = people.firstOrNull() ?: c.last?.takeIf { c.lastGoods }
         val business = who != null && bookOf(who, c) in setOf(Sides.STAFF, Sides.SUPPLIERS, Sides.CUSTOMERS)
         val selling = f.sell || (way == 'T' && !f.make) || (who != null && bookOf(who, c) == Sides.CUSTOMERS)
-        val goods = goodsIn(w, used, nums, c, who, nums.rate > 0 || f.sell || (f.make && way != 'T'), business, selling)
+        // A staff or customer's new thing needs a verb of giving or taking: "hamid ne 500 mangay", "nargis ki 2 betiyan" are no goods.
+        val goods = goodsIn(w, used, read, c, who, read.rate > 0 || f.sell || (f.make && way != 'T'), business && (f.give || f.get), selling)
+        val nums = goods.qty?.let { eachAfter(w, goods.qtyAt) }?.takeIf { read.rate == 0.0 && it in read.money.map { m -> m.first } }
+            ?.let { at -> Nums(read.money.filter { it.first != at }, num(w[at])!!, false) } ?: read
+        // "nargis ka 40000 balance hai", "40000 udhaar baqi hai": a balance said, asked about with the option card; other statements save nothing.
+        if (stated) return if (people.size == 1 && nums.money.size == 1 && w.any { it in balanceWords }) Got.Choose(people[0], nums.money[0].second) else Got.Empty
+        // "nargis ne poore paise de diye", "hamid ne apna sara advance wapis kar diya": all they owed, paid; asked once, saved on yes.
+        if (people.size == 1 && w.none { num(it) != null } && w.any { it in fullWords }) settle(people[0], way, f, w, c)?.let { return it }
         val content = w.indices.filter { it !in used && it !in goods.span && isContent(w[it]) }.map { w[it] }
         val money = nums.money.filter { it.first != goods.qtyAt }
         // "ashraf ko cheeni di": a person and money or a thing given or taken, but no amount: the amount is asked.
@@ -144,18 +175,27 @@ object LocalAdd : LocalAgent.Reader {
             content.all { x -> x in moneyNouns || x in extra || Parser.guessCategory(x) != null || Parser.nearThing(x) != null })
             return Got.Ask(HOW_MUCH_FOR + people[0] + " (like 500, or 5 kg 500)?")
         if (people.isNotEmpty()) return withPeople(w, mentions, people, way, f, nums, goods, money, content, c).also { c.lastWay = way }
+        // "2000 pakki eent bechi": goods sold for cash with no customer named, by count and rate (asked when not said).
+        if (f.sell && goods.item != null && goods.qty != null && !c.lastGoods) return Got.Save(listOf(goodsEntry("sale", "", goods, nums, money, w, c).put("paid_now", true)))
         // No one named: the work or money of the person before goes on ("..., 2000 bharai ki"), else an expense or income.
         val last = c.last
+        // "… phir 3000 aur banai": more of the same goods, at the rate said before.
+        if (last != null && c.lastGoods && goods.item == null && f.make && money.size == 1 && w.none { isContent(it) }) c.lastItem?.let { item ->
+            val more = Counted(item, money[0].second, money[0].first, emptySet(), null, null)
+            val rate = c.lastRate?.let { (r, k) -> Nums(emptyList(), r, k) } ?: nums
+            return Got.Save(listOf(goodsEntry(c.lastKind ?: "work", last, more, rate, emptyList(), w, c)))
+        }
         if (last != null && c.lastGoods && goods.item != null && goods.category.let { it == null || it == Cat.PRODUCTION }) {
             if (goods.qty != null) return Got.Save(listOf(goodsEntry(c.lastKind ?: "work", last, goods, nums, money, w, c)))
             if (money.isNotEmpty()) return Got.Save(listOf(JSONObject().put("type", c.lastKind ?: "work").put("amount", money[0].second).put("person", last).put("item", goods.item).dated(c)))
         }
         if (last != null && c.lastKind != null && w.none { isContent(it) } && nums.money.isNotEmpty()) {
             // "hamid ne ... aur 2000 advance liye": he is still the one doing it; after "nargis ko ..." the owner is.
-            val kind = moneyKind(c.lastWay.takeIf { it == 'B' }, f, balance(last, c)) ?: c.lastKind?.takeIf { !c.lastGoods } ?: return Got.Lost
-            return Got.Save(nums.money.map { (_, n) -> entry(kind, n, last, c).apply { note(w, emptyList())?.let { put("note", it) } } })
+            val kind = moneyKind(c.lastWay.takeIf { it == 'B' }, f, open(last, c)) ?: c.lastKind?.takeIf { !c.lastGoods } ?: return Got.Lost
+            return Got.Save(nums.money.map { (_, n) -> entry(kind, n, last, c).apply { note(w, emptyList())?.let { put("note", it) }; moved(this, c) } })
         }
         if (nums.money.isEmpty()) return Got.Empty
+        if (!moneySaid(w, c.known)) return Got.Lost
         c.lastGoods = false; c.lastKind = null; c.lastWay = null
         return spending(w, f, c)
     }
@@ -182,24 +222,61 @@ object LocalAdd : LocalAgent.Reader {
         }
         if (sum != null) {
             c.lastGoods = true; c.lastKind = sum
-            return Got.Save(listOf(JSONObject().put("type", sum).put("amount", money.first().second).put("person", first).put("item", goods.item.orEmpty()).dated(c)))
+            return Got.Save(listOf(JSONObject().put("type", sum).put("amount", money.first().second).put("person", first).put("item", goods.item.orEmpty()).dated(c).also { moved(it, c) }))
+        }
+        // "nargis ki taraf se 5000 aslam ne diye": paid for Nargis, one entry on her account; "hamid ke liye aslam ko 1000 diye" too.
+        val behalf = mentions.firstOrNull { m -> w.getOrNull(m.to) in possessives && w.getOrNull(m.to + 1) == "taraf" }?.name
+            ?.takeIf { b -> mentions.any { it.name != b && it.way == 'B' } }
+            ?: mentions.firstOrNull { m -> w.getOrNull(m.to) in possessives && w.getOrNull(m.to + 1) in forLiye }?.name
+                ?.takeIf { b -> mentions.any { it.name != b && it.way == 'T' } }
+        // "hamid ne mere liye 500 ka petrol dalwaya": the thing is the owner's expense, the money taken from Hamid.
+        if (way == 'B' && people.size == 1 && money.size == 1 && content.isNotEmpty() && w.indices.any { w[it] in forLiye && w.getOrNull(it - 1) in ownWords }) {
+            val spent = (spending(w.filterIndexed { k, _ -> mentions.none { k in it.from until it.to } }, f, c) as? Got.Save)?.entries?.singleOrNull()
+            if (spent != null && spent.optString("type") == "expense") {
+                val what = spent.optString("item").replaceFirstChar { it.uppercase() }
+                c.lastGoods = false
+                return Got.Save(listOf(spent.put("note", "Paid by $first"), entry("borrowed", money[0].second, first, c).put("note", what).also { moved(it, c) }))
+            }
         }
         val pairs: List<Pair<String, Double>> = when {
+            behalf != null && money.size == 1 -> listOf(behalf to money[0].second)
             people.size == money.size -> people.zip(money.map { it.second })
             money.size == 1 -> people.map { it to money[0].second }
-            people.size == 1 -> money.map { first to it.second }
+            // "hamid ko 500 diye 500": the amount said twice is one entry.
+            people.size == 1 -> money.map { it.second }.distinct().map { first to it }
             else -> return Got.Lost
         }
         val out = mutableListOf<JSONObject>()
         for ((p, n) in pairs) {
             val own = mentions.firstOrNull { it.name == p }?.way ?: way
-            val kind = moneyKind(own, f, balance(p, c)) ?: c.lastKind?.takeIf { !c.lastGoods }
+            val kind = moneyKind(own, f, open(p, c)) ?: c.lastKind?.takeIf { !c.lastGoods }
                 ?: return if (pairs.size == 1 && content.isEmpty()) Got.Choose(p, n) else Got.Lost
-            out += entry(kind, n, p, c).apply { note(w, content)?.let { put("note", it) } }
+            // On someone's behalf the note names the other one: who paid it, or who was paid.
+            val said = if (behalf != null) people.filter { it != behalf }.joinToString(", ") else note(w, content)
+            out += entry(kind, n, p, c).apply { said?.ifBlank { null }?.let { put("note", it) }; moved(this, c) }
             c.lastKind = kind
         }
         c.lastGoods = false
         return Got.Save(out)
+    }
+
+    /**
+     * A whole account paid off, with no amount said: by the person ("nargis ne poore paise de diye") when they owe, by the owner
+     * ("maine zubair ko sare paise de diye") when the owner owes. The open balance is asked about, and saved once said yes to.
+     * Null when the words and the balance do not agree.
+     */
+    private fun settle(p: String, way: Char?, f: Flags, w: List<String>, c: Ctx): Got? {
+        val owed = open(p, c)
+        val byOwner = way == 'T' || (way == null && w.any { it in ownerWords })
+        val paid = f.give || f.ret || (f.get && way == 'F')
+        return when {
+            !paid -> null
+            !byOwner && owed > 0.5 -> if (c.sure) Got.Save(listOf(entry("received_back", owed, p, c)))
+                else Got.Ask("$p owes you ${commas(owed)}. Save ${commas(owed)} received to settle it?")
+            byOwner && owed < -0.5 -> if (c.sure) Got.Save(listOf(entry("paid_back", -owed, p, c)))
+                else Got.Ask("You owe $p ${commas(-owed)}. Save ${commas(-owed)} paid to settle it?")
+            else -> null
+        }
     }
 
     /** An expense or income with no person: one per number when several things are said ("chai 5 nashta 10"). */
@@ -207,29 +284,41 @@ object LocalAdd : LocalAgent.Reader {
         val groups = groups(w)
         val out = mutableListOf<JSONObject>()
         for (g in groups) {
-            val n = g.indices.firstOrNull { num(g[it]) != null && !isQty(g, it) }?.let { num(g[it]) }
+            // "12 anday 360", "5 kg chawal 600": how many were bought; "12 anday 25 rupay ka ek": the price of one.
+            val counted = g.indices.firstOrNull { num(g[it]) != null && isQty(g, it) && (g.getOrNull(it + 1) in unitWords || g.getOrNull(it + 1) in pieceWords) }
+            val qty = counted?.let { num(g[it]) }
+            val each = g.indices.firstOrNull { i -> num(g[i]) != null && !isQty(g, i) && g.drop(i + 1).dropWhile { it in currencyWords }.take(2).let { it.firstOrNull() in possessives && it.getOrNull(1) in thingAfterPrice } }
+            // "50 bori cement 1200 ki", "10 kg cheeni 150 ki kg", "50 bags cement at 1200 each", "1200 rupay fi bori": the price of one.
+            val price = if (counted == null || each != null) null else numbers(g, emptySet()).takeIf { it.rate > 0 }?.let { if (it.per1000) it.rate / 1000 else it.rate }
+                ?: counted?.let { eachAfter(g, it) }?.let { num(g[it]) }
+            val n = each?.let { e -> qty?.let { it * num(g[e])!! } } ?: price?.let { p -> qty?.let { it * p } }
+                ?: g.indices.firstOrNull { num(g[it]) != null && !isQty(g, it) }?.let { num(g[it]) }
                 // "5000 ka suit liya": the only number, with "ka" after it, is the price, not how many suits.
                 ?: g.indices.singleOrNull { num(g[it]) != null }?.takeIf { g.getOrNull(it + 1) in possessives }?.let { num(g[it]) } ?: continue
             val gf = if (groups.size == 1) f else Flags(g)
             // A word that also counts things ("suit", "jora") is the thing bought when nothing else is named.
             // A word said twice ("food food" from the mic) is the name once.
-            val named = g.filter { isContent(it) }.map { expand(it) }.distinct().ifEmpty { g.filter { it in extra } }
+            val named = g.filterIndexed { i, x -> isContent(x) && !(x in countWords && num(g.getOrNull(i - 1).orEmpty()) != null) }.map { expand(it) }.distinct().ifEmpty { g.filter { it in extra } }
             fun known(x: String) = Parser.guessCategory(x) != null || x in extra || Parser.nearThing(x) != null
             // "bilal k kapre laye", "dukan ka kiraya": whose it was goes to the note; the thing is what was bought.
             val whose = g.indices.firstOrNull { i ->
                 g.getOrNull(i + 1) in possessives && g[i] in named && named.size > 1 && !known(g[i]) &&
                     (Understand.isCommonName(g[i]) || (named - g[i]).any { known(it) })
             }?.let { g[it] }
+            // "makan malik ko 20000 kiraya diya": who was paid goes to the note when the thing is named too.
+            val payee = named.filter { it in roleWords }.takeIf { it.size < named.size }.orEmpty()
             // A thing misspelt ("kapprye") is written as the app knows it ("kapre"), unless it is a thing of the person's own books.
-            val content = (if (whose != null) named - whose else named).map { x ->
+            val content = (if (whose != null) named - whose else named).filter { it !in payee }.map { x ->
                 if (Parser.guessCategory(x) != null || x in extra || c.known.any { k -> x in k.lowercase(Locale.ROOT).split(' ') }) x else Parser.nearThing(x) ?: x
             }
             val cat = categoryOf(content, if (groups.size == 1) c.script else null, g.filter { num(it) == null })
             val family = g.firstOrNull { it in familyWords || it == "bhai" }
             val text = (if (family != null && content.size > 1) content - familyWords else content).ifEmpty { listOfNotNull(family) }.take(3).joinToString(" ")
-            val income = gf.income || (cat?.first == Cat.RENT && gf.inflow && !gf.give && !gf.spend) || (cat == null && family == null && gf.inflow && !gf.give && !gf.spend)
+            // Rent, a gift, eidi or zakat that came in ("eidi mili 2000") is income, like money with no thing named.
+            val income = gf.income || (gf.inflow && !gf.give && !gf.spend && (cat?.first in setOf(Cat.RENT, Cat.CHARITY) || (cat == null && family == null)))
             val item = when {
-                c.script != null && cat != null -> cat.second
+                // Urdu script read letter by letter: the thing's usual name, unless it was a word the app reads whole ("ناشتہ": nashta).
+                c.script != null && cat != null && content.none { it in shortThings } -> cat.second
                 content == listOf("ghar") -> "Sent home"
                 else -> text.ifBlank { cat?.second.orEmpty() }
             }
@@ -244,7 +333,9 @@ object LocalAdd : LocalAgent.Reader {
                 gf.spend -> JSONObject().put("type", "expense").put("amount", n).put("category", Cat.OTHER.label).put("item", Cat.OTHER.label)
                 else -> return Got.Lost
             }
-            if (whose != null) e.put("note", whose.replaceFirstChar { it.uppercase() })
+            qty?.let { e.put("qty", it) }
+            counted?.let { g.getOrNull(it + 1) }?.takeIf { it in unitWords }?.let { e.put("unit", it) }
+            (whose?.let { listOf(it) } ?: payee).takeIf { it.isNotEmpty() }?.let { n -> e.put("note", n.joinToString(" ") { it.replaceFirstChar { ch -> ch.uppercase() } }) }
             out += e.dated(c)
         }
         return if (out.isEmpty()) Got.Lost else Got.Save(out)
@@ -254,7 +345,7 @@ object LocalAdd : LocalAgent.Reader {
     private fun groups(w: List<String>): List<List<String>> {
         val at = w.indices.filter { num(w[it]) != null && !isQty(w, it) }
         if (at.size < 2) return listOf(w)
-        val numberFirst = w.indexOfFirst { isContent(it) || num(it) != null }.let { it >= 0 && num(w[it]) != null }
+        val numberFirst = w.indices.firstOrNull { isContent(w[it]) || it in at }?.let { it in at } == true
         val out = mutableListOf<List<String>>()
         var from = 0
         for ((k, p) in at.withIndex()) {
@@ -281,7 +372,7 @@ object LocalAdd : LocalAgent.Reader {
             val p = c.last ?: return null
             return Mention(p, i, end, way ?: wayAfter(w, end) ?: wayBefore(w, i))
         }
-        if (x.length < 2 || x in stop || x in honorifics) return null
+        if (x.length < 2 || x in stop || x in honorifics || x in lastWords) return null
         c.fresh[x]?.let { return Mention(it, i, i + 1, wayAfter(w, i + 1) ?: wayBefore(w, i)) }
         // "naya staff rashid hai": a new person, even when a saved name has that word.
         val near = (maxOf(0, i - 2)..minOf(w.lastIndex, i + 2)).any { w[it] in bookWords || w[it] in newWords }
@@ -295,13 +386,13 @@ object LocalAdd : LocalAgent.Reader {
         newBySurname(w, i, c)?.let { return it }
         saved(w, i, c)?.let { return it }
         if (!namePlace(w, i) || x.length < 3 || !isContent(x)) return null
-        // A word where a name must be: a saved name misheard ("motion" for Mohsin), a thing ("dhobi ko"), or a new person.
-        misheard(x, c)?.let { return Mention(it, i, i + 1, wayAfter(w, i + 1) ?: wayBefore(w, i)) }
+        // A word where a name must be: a thing ("dhobi ko", "naai ko"), a saved name misheard ("motion" for Mohsin), or a new person.
         if (isThing(x, c)) return null
+        misheard(x, c)?.let { return Mention(it, i, i + 1, wayAfter(w, i + 1) ?: wayBefore(w, i)) }
         val two = i > 0 && w[i - 1] !in stop && num(w[i - 1]) == null && Understand.isCommonName(w[i - 1]) && !isThing(w[i - 1], c)
         val from = if (two) i - 1 else i
-        // "sent 500 to rizwan ahmed": a last word after the new name is its last name.
-        val end = if (w.getOrNull(i - 1) in setOf("to", "from") && i + 1 < w.size && (i + 2 == w.size || w[i + 2] == ",") &&
+        // "sent 500 to rizwan ahmed", "from tariq traders at 1200 each": a word after the new name, before no other, is its last name.
+        val end = if (w.getOrNull(i - 1) in setOf("to", "from") && i + 1 < w.size && (i + 2 == w.size || !isContent(w[i + 2])) &&
             w[i + 1].length >= 3 && isContent(w[i + 1]) && !isThing(w[i + 1], c)) i + 2 else i + 1
         val name = w.subList(from, end).joinToString(" ") { it.replaceFirstChar { ch -> ch.uppercase() } }
         for (k in i until end) c.fresh[w[k]] = name
@@ -329,7 +420,8 @@ object LocalAdd : LocalAgent.Reader {
         val x = w[i]
         var hits = c.names.filter { (_, parts) -> x in parts }
         if (hits.isEmpty()) {
-            if (x.length < 3 || isThing(x, c)) return null
+            // "khana kha liya": a short stem before a verb is the verb, not "Khan".
+            if (x.length < 3 || isThing(x, c) || (x.length < 4 && w.getOrNull(i + 1) in afterStem)) return null
             val scored = c.names.mapNotNull { (n, parts) ->
                 parts.filter { it.length >= 3 && sameStart(x, it) }.maxOfOrNull { p -> if (Understand.closeName(x, p) || soundAlike(x, p)) Normalizer.similarity(x, p) else 0.0 }
                     ?.takeIf { it > 0 }?.let { (n to parts) to it }
@@ -383,6 +475,12 @@ object LocalAdd : LocalAgent.Reader {
         return a.length >= 4 && b.length >= 3 && a[0] == b[0] && bones(a).length >= 2 && bones(a) == bones(b) && kotlin.math.abs(a.length - b.length) <= 3
     }
 
+    /** Where a clause says "here" (the account on screen): "yahan", "isme", "is khate mein", or "… mein likh do" (put it in). */
+    private fun here(w: List<String>): Int? = w.indices.firstOrNull { i ->
+        w[i] in hereWords || (w[i] in setOf("is", "iss") && w.getOrNull(i + 1) in setOf("khate", "khata", "account", "mein", "me")) ||
+            (w[i] in setOf("me", "mein", "men", "main", "mai") && w.getOrNull(i + 1) in saveWords)
+    }
+
     /** "us ne", "usne", "usko", "uske": the person named before. Its end and the way it goes. */
     private fun pronoun(w: List<String>, i: Int): Pair<Int, Char?>? {
         val x = w[i]
@@ -430,8 +528,9 @@ object LocalAdd : LocalAgent.Reader {
 
     // ---------- what happened ----------
 
-    /** What the clause's verbs say. */
-    private class Flags(w: List<String>) {
+    /** What the clause's verbs say; the "liye" of "ke liye", "mere liye" (for) is no taking. */
+    private class Flags(said: List<String>) {
+        private val w = said.filterIndexed { i, x -> !(x in forLiye && said.getOrNull(i - 1).let { it in possessives || it in ownWords }) }
         val give = w.any { it in giveWords }
         val get = w.any { it in getWords }
         val ret = w.any { it in returnWords }
@@ -463,24 +562,54 @@ object LocalAdd : LocalAgent.Reader {
             'B', 'F' -> "received_back"
             else -> if (f.give && !f.get && balance < -0.5) "paid_back" else "received_back"
         }
+        // Money from someone who owes nothing ("aslam se 2000 liye") is taken from them, not got back.
+        val came = if (balance > 0.5) "received_back" else "borrowed"
         return when (way) {
             'T' -> "lent"
-            'F' -> "received_back"
-            'B' -> if (f.get && !f.give) "lent" else "received_back"
+            'F' -> came
+            'B' -> if (f.get && !f.give) "lent" else came
             else -> when {
                 f.give && !f.get -> "lent"
-                f.get && !f.give -> "received_back"
+                f.get && !f.give -> came
                 else -> null
             }
         }
     }
 
-    /** Goods to a customer are a sale, work and goods from staff or a supplier are work; for anyone else the words and the thing's past tell. */
+    /**
+     * The person named is the doer although no ne/ko/se says so: "hamid 500 le gaya" (took it and went), "nargis mujhe
+     * 10000 de gayi" (gave it to me). 'B' then, else null.
+     */
+    private fun doer(w: List<String>): Char? = when {
+        w.indices.any { i -> w[i] in stems && (w.getOrNull(i + 1) in goneWords || (w.getOrNull(i + 1) in setOf("ke", "k", "kar", "kr") && w.getOrNull(i + 2) in goneWords)) } -> 'B'
+        w.any { it in meWords } && w.any { it in giveWords } && w.none { it in getWords } -> 'B'
+        else -> null
+    }
+
+    /** What an entry of this kind does to the person's balance: +1 they owe more, -1 less. */
+    private fun sideOf(kind: String) = when (kind) { "lent", "paid_back", "sale" -> 1.0; "received_back", "borrowed", "work" -> -1.0; else -> 0.0 }
+
+    /** The person's balance with what this message already put on it ("nargis ko 1000 eent di … 5000 cash liye"). */
+    private fun open(p: String, c: Ctx) = balance(p, c) + (c.moved[p] ?: 0.0)
+
+    /** Notes [e] on its person's open balance for the rest of the message. */
+    private fun moved(e: JSONObject, c: Ctx) {
+        val p = e.optString("person").ifBlank { return }
+        val n = e.optDouble("amount", 0.0).takeIf { it > 0 }
+            ?: (e.optDouble("qty", 0.0) * e.optDouble("rate", 0.0) / if (e.optBoolean("per_1000")) 1000.0 else 1.0)
+        c.moved[p] = (c.moved[p] ?: 0.0) + sideOf(e.optString("type")) * n
+    }
+
+    /** Goods given by the person are bought, goods to a customer are a sale, work and goods from staff or a supplier are work; else the thing's past tells. */
     private fun goodsKind(person: String, way: Char?, f: Flags, item: String, c: Ctx): String {
         val book = bookOf(person, c)
         val past = c.all.filter { it.item.equals(item, true) }
         return when {
             f.sell -> "sale"
+            // "nargis ne 5000 eent di", "tariq se 1000 eent li": goods that came from them are bought, whatever their account.
+            (way == 'B' && f.give && !f.get) || (way == 'F' && f.get && !f.give) -> "work"
+            // "hamid ko 5 kg cheeni di": goods given to someone are sold to them, even to staff; never their work.
+            way == 'T' && f.give && !f.make && !f.work -> "sale"
             book == Sides.CUSTOMERS -> "sale"
             book == Sides.STAFF || book == Sides.SUPPLIERS -> "work"
             past.any { it.type == Type.SALE } && past.none { it.type == Type.PURCHASE } -> "sale"
@@ -494,12 +623,48 @@ object LocalAdd : LocalAgent.Reader {
 
     private fun goodsEntry(kind: String, person: String, g: Counted, nums: Nums, money: List<Pair<Int, Double>>, w: List<String>, c: Ctx): JSONObject {
         val e = JSONObject().put("type", kind).put("qty", g.qty).put("item", g.item).put("person", person).put("again", true)
+        val price = money.singleOrNull()?.second?.takeIf { nums.rate == 0.0 }?.let { priceFor(e, it, c) }
         if (nums.rate > 0) e.put("rate", nums.rate).put("per_1000", nums.per1000 || per1000(g.item.orEmpty(), nums.rate, person, c))
+        else if (price != null) e.put("rate", price.first).put("per_1000", price.second)
         else money.firstOrNull()?.let { e.put("amount", it.second) }
         if (w.any { it in cashWords }) e.put("paid_now", true)
         g.unit?.let { e.put("unit", it) }
-        c.last = person
-        return e.dated(c)
+        if (person.isNotBlank()) c.last = person
+        c.lastItem = g.item
+        c.lastRate = e.optDouble("rate", 0.0).takeIf { it > 0 }?.let { it to e.optBoolean("per_1000") }
+        return e.dated(c).also { moved(it, c) }
+    }
+
+    /**
+     * A lone sum said with a count that is far off as the whole price but near this thing's last rate ("zubair ki 8000 bharai
+     * 0.35 rupay" when the last was 300 per 1000): the rate, and whether per 1000. Null when it reads as the whole price.
+     */
+    private fun priceFor(e: JSONObject, n: Double, c: Ctx): Pair<Double, Boolean>? {
+        val last = usualRate(e, c) ?: return null
+        val qty = e.optDouble("qty", 0.0).takeIf { it > 0 } ?: return null
+        val thousand = last.unit == "1000"
+        val one = if (thousand) last.rate / 1000 else last.rate
+        fun off(each: Double) = kotlin.math.abs(Math.log(each / one))
+        if (off(n / qty) < Math.log(3.0)) return null
+        val near = if (thousand) minOf(off(n), off(n / 1000)) else off(n)
+        return when {
+            near > Math.log(1.5) -> null
+            !thousand -> n to false
+            off(n) < off(n / 1000) -> n * 1000 to true
+            else -> n to true
+        }
+    }
+
+    /**
+     * "50 bori cement 1200 ki", "20 bori khaad 3500 ki li": a price said right after a count of sacks or loads and its thing,
+     * before any verb, is for each, unless as the whole price it already makes a thousand or more a sack ("50 bori cement 60000 ki").
+     */
+    private fun eachAfter(w: List<String>, qtyAt: Int): Int? {
+        if (w.getOrNull(qtyAt + 1) !in containerUnits) return null
+        var j = qtyAt + 2
+        while (j < w.size && isContent(w[j])) j++
+        val n = num(w.getOrNull(j).orEmpty()) ?: return null
+        return j.takeIf { w.getOrNull(j + 1) in priceWords && w.getOrNull(j + 2) !in unitWords && n < num(w[qtyAt])!! * 1000 }
     }
 
     /** True when a rate said for the thing is per thousand: as its last rate was, or bricks at a rate of 100 or more. */
@@ -515,13 +680,9 @@ object LocalAdd : LocalAgent.Reader {
         return (type == "sale" || type == "work") && e.optDouble("qty", 0.0) > 0 && !e.has("rate") && !e.has("amount")
     }
 
-    /** The rate last used for this thing (the person's own first), else the person's last of this kind; null when none is known. */
-    private fun usualRate(e: JSONObject, c: Ctx): Entry? {
-        val person = e.optString("person")
-        val t = if (e.optString("type") == "sale") Type.SALE else Type.PURCHASE
-        return Goods.lastRate(e.optString("item"), person, t == Type.PURCHASE, c.all)
-            ?: c.all.filter { it.type == t && it.rate > 0 && person.isNotBlank() && it.person.equals(person, true) }.maxByOrNull { it.date }
-    }
+    /** The rate last used for this very thing (the person's own first, then anyone's); null when none is known: another thing's rate is never borrowed. */
+    private fun usualRate(e: JSONObject, c: Ctx): Entry? =
+        Goods.lastRate(e.optString("item"), e.optString("person"), e.optString("type") != "sale", c.all)
 
     private fun note(w: List<String>, content: List<String>): String? = when {
         "advance" in w || "adv" in w || "edvance" in w -> "Advance"
@@ -594,8 +755,7 @@ object LocalAdd : LocalAgent.Reader {
         for (i in w.indices) if (w[i] in perWords && num(w.getOrNull(i + 1) ?: "") == 1000.0 && num(w.getOrNull(i + 2) ?: "") != null && i + 2 !in taken) {
             rate = num(w[i + 2])!!; per1000 = true; taken += i + 1; taken += i + 2
         }
-        // "5 baje", "2 din", "03001234567": a time, a span or a phone number, never money.
-        val money = w.indices.filter { it !in taken && it !in used && num(w[it]) != null && w.getOrNull(it + 1) !in timeUnits && !(w[it].startsWith("0") && w[it].length >= 7) }
+        val money = w.indices.filter { it !in taken && it !in used && num(w[it]) != null && !notAmount(w, it) }
             .map { it to num(w[it])!! }
         return Nums(money, rate, per1000)
     }
@@ -626,7 +786,7 @@ object LocalAdd : LocalAgent.Reader {
         }
         if (best != null) {
             val span = best.second
-            val qty = qtyNear(w, span, moneyAt)
+            val qty = qtyNear(w, span, moneyAt) { x -> x in brickWords || c.known.any { k -> k.lowercase().split(' ').any { alike(x, it) } } }
             return Counted(best.first, qty?.second, qty?.first ?: -1, span, qty?.let { unitAt(w, it.first) }, null)
         }
         // A new thing said right after a count: "500 shirts", "4000 nikasi ki".
@@ -657,19 +817,26 @@ object LocalAdd : LocalAgent.Reader {
         return Counted(null, null, -1, emptySet(), null, null)
     }
 
-    /** The count of a thing: the number just before its name (a unit word may stand between) or just after it. */
-    private fun qtyNear(w: List<String>, span: Set<Int>, moneyAt: Set<Int>): Pair<Int, Double>? {
+    /**
+     * The count of a thing: the number just before its name (a unit word may stand between) or just after it. Before a work
+     * the goods it was done on may stand between too ([goodsWord]): "10000 eent bhari", "10000 eent ki bharai ki".
+     */
+    private fun qtyNear(w: List<String>, span: Set<Int>, moneyAt: Set<Int>, goodsWord: (String) -> Boolean): Pair<Int, Double>? {
         val a = span.min()
         val b = span.max()
         for (j in listOf(a - 1, a - 2)) if (j in moneyAt && (j == a - 1 || w[a - 1] in unitWords)) return j to num(w[j])!!
+        val noun = if (w.getOrNull(a - 1) in possessives) a - 2 else a - 1
+        if (noun - 1 in moneyAt && w.getOrNull(noun)?.let(goodsWord) == true) return noun - 1 to num(w[noun - 1])!!
         for (j in listOf(b + 1, b + 2)) if (j in moneyAt && (j == b + 1 || w[b + 1] in unitWords) && w.getOrNull(j + 1) !in priceWords) return j to num(w[j])!!
         return null
     }
 
     private fun unitAt(w: List<String>, qtyAt: Int) = w.getOrNull(qtyAt + 1)?.takeIf { it in unitWords }
 
-    /** A number followed by a unit ("5 kg"): a count, never money. */
-    private fun isQty(w: List<String>, i: Int) = w.getOrNull(i + 1) in unitWords ||
+    /** A number followed by a unit ("5 kg", "2 roti") or that counts or labels something ([notAmount]): a count, never money. */
+    private fun isQty(w: List<String>, i: Int) = w.getOrNull(i + 1) in unitWords || notAmount(w, i) ||
+        // "2 roti khayi", but not "doodh 120 roti 40", where the number is the milk's price.
+        (w.getOrNull(i + 1) in pieceWords && (num(w[i]) ?: 0.0) <= 20 && w.getOrNull(i - 1)?.let { isContent(it) } != true) ||
         // "2 chai 20 ki": a small count before a thing whose price follows.
         (num(w[i])?.let { it <= 20 && it % 1.0 == 0.0 } == true && w.getOrNull(i + 1)?.let { isContent(it) } == true &&
             (i + 2 until w.size).any { j -> num(w[j]) != null && w.getOrNull(j + 1) in possessives })
@@ -703,12 +870,12 @@ object LocalAdd : LocalAgent.Reader {
     private fun expand(w: String) = if (w.length < 3 || Parser.guessCategory(w) != null) w else shortThings.firstOrNull { Understand.shortFor(w, it) } ?: w
 
     private fun isThing(x: String, c: Ctx): Boolean =
-        x in extra || x in familyWords || x in places || Parser.guessCategory(x) != null || shortThings.any { Understand.shortFor(x, it) } ||
+        x in extra || x in roleWords || x in familyWords || x in places || Parser.guessCategory(x) != null || shortThings.any { Understand.shortFor(x, it) } ||
             c.known.any { k -> k.lowercase().split(' ').any { alike(x, it) } } || x in synonyms || x in incomeWords || x in moneyNouns || x in unitWords
 
     private fun isContent(x: String) = num(x) == null && x !in stop && x !in dayWords && x !in moneyNouns && x !in unitWords && x !in honorifics &&
         x !in giveWords && x !in getWords && x !in returnWords && x !in loanWords && x !in sellWords && x !in makeWords && x !in workWords &&
-        x !in spendWords && x !in inWords && x !in pronouns && x !in bookWords && x !in newWords && x !in perWords && x !in eachWords && x !in sayingWords && x.length >= 2
+        x !in spendWords && x !in inWords && x !in pronouns && x !in bookWords && x !in newWords && x !in hereWords && x !in perWords && x !in eachWords && x !in sayingWords && x.length >= 2
 
     /** Words around what was bought that are not its name: how it was said ("bola", "kaha") or what it was like ("achcha kapde"). */
     private val sayingWords = setOf("bola", "boli", "bole", "bolo", "kaha", "kahi", "kahe", "suno", "dekho", "achcha", "acha", "accha", "achha", "acchha",
@@ -730,12 +897,16 @@ object LocalAdd : LocalAgent.Reader {
         t = t.replace(Regex("""(?<=\d),(?=\d{2,3}(?!\d))"""), "")
         t = t.replace(Regex("""(?<![\p{L}])(?:rs|pkr|sar|inr|aed)\.?\s*(?=\d)"""), " ").replace("/-", " ").replace("/=", " ")
         t = t.replace(Regex("""(\d+(?:\.\d+)?)k(?![\p{L}])""")) { plain(it.groupValues[1].toDouble() * 1000) }
+        // "5oo": zeros typed as the letter o. "15000 aa gaya": came ("aaya").
+        t = t.replace(typed) { it.value.replace('o', '0') }
+        t = t.replace(Regex("""(?<![\p{L}])aa\s+(gaya|gya|gayi|gyi|gai|gaye|gye|gae)(?![\p{L}])""")) { "aay" + it.groupValues[1].last() }
         t = t.replace(Regex("""(\d)(\p{L})"""), "$1 $2").replace(Regex("""(\p{L})(\d)"""), "$1 $2")
         t = t.replace(Regex("""(?<![\p{L}])(ek|aik|do|teen|char|chaar|panch|paanch|chhe|che|saat|aath|nau|das|dus|\d+)\s+(?:so|sow|sao)(?![\p{L}])"""), "$1 sau")
         // "hazar" written without its vowels or with others ("hazr", "hzar", "hzr", "hajar", "hazaar").
         t = t.replace(Regex("""(?<![\p{L}])h+a*[zj]+a*r+(?![\p{L}])"""), "hazar").replace(Regex("""(?<![\p{L}])(?:laakh|lak|lakh+)(?![\p{L}])"""), "lakh")
         // "dahi hazar": dhai hazar (2500) typed with two letters swapped, not curd.
         t = t.replace(Regex("""(?<![\p{L}])dahi(?=\s+(?:sau|hazar|hazaar|lakh)(?![\p{L}]))"""), "dhai")
+        t = Parser.joinAmounts(t)
         t = t.replace(Regex("""(?:(sa+[dr]h(?:e|ay|ey|y|ai|ae)|sawa|sava|paune|pone)\s+)?(\d+(?:\.\d+)?)\s*(sau|hundred|hazar|hazaar|hazzar|hajar|thousand|lakh|lac|lakhs|lacs|crore|karor|karod)(?![\p{L}])""")) { m ->
             val part = when (m.groupValues[1]) { "" -> 0.0; "sawa", "sava" -> 0.25; "paune", "pone" -> -0.25; else -> 0.5 }
             val times = when (m.groupValues[3]) { "sau", "hundred" -> 100.0; "lakh", "lac", "lakhs", "lacs" -> 100_000.0; "crore", "karor", "karod" -> 10_000_000.0; else -> 1000.0 }
@@ -743,12 +914,18 @@ object LocalAdd : LocalAgent.Reader {
             // "5000 hazar ka suit": a number already in thousands with "hazar" said after it is that number.
             if (times == 1000.0 && part == 0.0 && n >= 1000) plain(n) else plain((n + part) * times)
         }
+        // "adha kilo gosht", "dedh litre doodh": half a kilo is 0.5 kg.
+        t = t.replace(Regex("""(?<![\p{L}\d])(adha|aadha|addha|adhi|aadhi|adhe|aadhe|dedh|dairh|derh|dhai|dhaai)\s+(?=(?:kilo|kg|litre|liter|ltr|dozen|darjan|meter|metre|gaz|feet|ft|maund|mann)(?![\p{L}]))""")) {
+            when (it.groupValues[1]) { "dedh", "dairh", "derh" -> "1.5 "; "dhai", "dhaai" -> "2.5 "; else -> "0.5 " }
+        }
         // "5000 kia suit": "kia" written for "ka" after the amount.
         t = t.replace(Regex("""(?<=\d)\s+kia(?![\p{L}])"""), " ka")
         // "hamid ke naam 1000 likh do": put on his account, the same as given to him ("hamid ko 1000 diye"); before "do" is read as 2.
         if (Regex("""(?<![\p{L}])(?:k|ke|kay|ki)\s+(?:naam|nam|name)(?![\p{L}])""").containsMatchIn(t) && Regex("""(?<![\p{L}])(?:likh\p{L}*|daal|dal|dalo|daalo|daldo|daaldo)(?![\p{L}])""").containsMatchIn(t))
             t = t.replace(Regex("""(?<![\p{L}])(?:k|ke|kay|ki)\s+(?:naam|nam|name)(?:\s+(?:par|pe|pay|py|per))?(?![\p{L}])"""), "ko")
                 .replace(Regex("""(?<![\p{L}])(?:(?:likh|daal|dal)\s+(?:do|dou|den|dein|dain|dena|diya|di|de|lo|lein|len)|likh\p{L}*|dalo|daalo|daldo|daaldo)(?![\p{L}])"""), "diye")
+        // "ye 450 received me daal do", "15 ka nashta daal do": put it in (written down), not daal the lentils.
+        t = t.replace(Regex("""(?<![\p{L}])(?:daal|dal|daalo|dalo)\s+(?:do|dou|dein|den|dain|dena|diya|dijiye)(?![\p{L}])|(?<![\p{L}])(?:daldo|daaldo)(?![\p{L}])"""), "likh do")
         t = runCatching { NumberWords.convert(t) }.getOrDefault(t)
         // A lone number word before "ka" or a verb ("pachas diye", "bees ki chai"), which the number reader leaves.
         return t.replace(Regex("""(?<![\p{L}\d])(""" + numberWords.keys.joinToString("|") + """)\s+(?=(?:ka|ki|ke|rupay|rupaye|rs|riyal|diye|diya|di|mile|mila|mili|liye|liya|li|lagaye|lage|laga)(?![\p{L}]))""")) {
@@ -756,11 +933,18 @@ object LocalAdd : LocalAgent.Reader {
         }
     }
 
-    private val TOKEN = Regex("""\d+(?:\.\d+)?|[\p{L}\p{M}']+|[,;!?\n&+@/]|(?<!\d)\.|\.(?!\d)""")
+    private val TOKEN = Regex("""\d+(?:\.\d+)?|[\p{L}\p{M}']+|[,;!?\n&+@/%]|(?<!\d)\.|\.(?!\d)""")
+
+    /** A number with the letter o for its zeros ("5oo", "1o00"). */
+    private val typed = Regex("""(?<![\p{L}\d])\d[\do]*o[\do]*(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
+
+    /** [text] cut into the words read here: lower case, each number whole, "&" as "aur", "%" as "percent". */
+    private fun words(text: String) = TOKEN.findAll(text.lowercase(Locale.ROOT)).map { tokenOf(it.value) }.filter { it.isNotBlank() }.toList()
 
     private fun tokenOf(x: String) = when (x) {
         "&", "+" -> "aur"
         "@" -> "at"
+        "%" -> "percent"
         "/" -> "per"
         "\n", ";", "!", "." -> ","
         else -> x.trim('\'')
@@ -778,14 +962,22 @@ object LocalAdd : LocalAgent.Reader {
             val x = t[i]
             when {
                 x == "," -> if (counted) push()
+                // "3000 aur banai": more, not "and".
+                x == "aur" && num(t.getOrNull(i - 1).orEmpty()) != null && t.getOrNull(i + 1).let { it in endVerbs || it in makeWords } -> cur += x
                 x in joiners && counted -> push()
+                // "… 12000 ke hisab se 5000 cash liye": a new amount after a rate said, once the clause has its verb.
+                num(x) != null && counted && rateEnds(cur) && cur.any { it in endVerbs && it !in beWords } -> { push(); cur += x }
                 // "…thay, jis me se …", "us mein se": what follows was spent out of it.
                 counted && x in outOf && t.getOrNull(i + 1) in setOf("me", "mein", "men", "main", "mai") && t.getOrNull(i + 2) in setOf("se", "say", "sy") -> { push(); cur += x }
-                counted && t.getOrNull(i - 1) in endVerbs && x !in endVerbs && x !in stop && numberAhead(t, i) && !ratePhrase(t, i) -> { push(); cur += x }
+                // "hamid ko 500 diye 500": the amount said again at the end is the same one.
+                num(x) != null && i == t.lastIndex && x in cur && t.getOrNull(i - 1) in endVerbs -> {}
+                // "12000 ki hazar": "ki" after a number is "of", not a finished verb.
+                counted && t.getOrNull(i - 1) in endVerbs && x !in endVerbs && x !in stop && numberAhead(t, i) && !ratePhrase(t, i) && !rateOnly(t, i) &&
+                    !(t.getOrNull(i - 1) in priceWords && num(t.getOrNull(i - 2).orEmpty()) != null) -> { push(); cur += x }
                 else -> cur += x
             }
-            // "3 din", "5 baje": a time, not an amount.
-            if (num(x) != null && t.getOrNull(i + 1) !in timeUnits) counted = true
+            // "3 din", "5 baje", "3 bachay": a time or a count, not an amount.
+            if (num(x) != null && !notAmount(t, i)) counted = true
         }
         push()
         return out
@@ -796,6 +988,21 @@ object LocalAdd : LocalAgent.Reader {
         return false
     }
 
+    /** True when [cur] ends with a rate said: "… 12000 ke hisab se", "… 300 rate", "… 1100 per 1000", "… 12 each". */
+    private fun rateEnds(cur: List<String>): Boolean {
+        val n = cur.size
+        return (n >= 4 && num(cur[n - 4]) != null && cur[n - 3] in priceWords && cur[n - 2] in rateWords && cur[n - 1] in fromWords) ||
+            (n >= 2 && num(cur[n - 2]) != null && (cur[n - 1] == "rate" || cur[n - 1] in eachWords)) ||
+            (n >= 3 && num(cur[n - 3]) != null && cur[n - 2] in perWords && (num(cur[n - 1]) == 1000.0 || cur[n - 1] in thousandWords))
+    }
+
+    /** "… li tariq traders se 11000 ke hisab se": up to the next verb or joiner only a rate (and who), so no new clause. */
+    private fun rateOnly(t: List<String>, i: Int): Boolean {
+        val rest = t.drop(i).takeWhile { it != "," && it !in joiners && it !in endVerbs }
+        val at = rest.indices.filter { num(rest[it]) != null }
+        return at.isNotEmpty() && at.all { ratePhrase(rest, it) } && (i + rest.size == t.size || t[i + rest.size] == "," || t[i + rest.size] in joiners)
+    }
+
     private fun ratePhrase(t: List<String>, i: Int): Boolean {
         val skip = if (t.getOrNull(i + 1) in currencyWords) 1 else 0
         val a = t.getOrNull(i + 1 + skip)
@@ -804,19 +1011,183 @@ object LocalAdd : LocalAgent.Reader {
             a in setOf("wala", "wali", "wale") || (a in priceWords && (b in rateWords || b in unitWords || b in setOf("ek", "aik")))))
     }
 
-    /** Messages that are not new entries: questions, changes, deletes, "nahi 400 tha". */
+    /** Messages that are not new entries: questions, changes, deletes, "nahi 400 tha", plans, checks and filters. */
     private fun blocked(w: List<String>): Boolean {
-        if ("?" in w || w.any { it in askWords || it in editWords || it in noWords }) return true
-        // "hisab" is a question unless it is a rate: "1100 ke hisab se".
-        if (w.indices.any { w[it] in rateWords && w[it] != "rate" && w.getOrNull(it + 1) !in fromWords }) return true
-        val command = w.indices.any { i -> (w[i] in setOf("kar", "kr") && w.getOrNull(i + 1) in setOf("do", "dein", "den", "dena", "dijiye", "dain")) || w[i] in commandWords }
+        if ("?" in w || w.any { it in askWords || it in editWords || it in noWords } || plan(w) || filter(w) || checking(w)) return true
+        if (negated(w)) return true
+        // "hisab" is a question unless it is a rate ("1100 ke hisab se") or the account money went into.
+        if (w.indices.any { w[it] in rateWords && w[it] != "rate" && w.getOrNull(it + 1) !in fromWords && !intoAccount(w, it) }) return true
+        val command = w.indices.any { i -> (w[i] in setOf("kar", "kr", "bana", "bna") && w.getOrNull(i + 1) in setOf("do", "dein", "den", "dena", "dijiye", "dain")) || w[i] in commandWords }
         val entry = w.any { it.startsWith("entr") }
         val save = w.any { it in saveWords }
+        // "aakhri entry 50 ki kar do": a change to a saved entry.
+        if (command && entry && w.any { it in lastWords }) return true
         if (command) return !(save || entry)
         if (entry) return !save
         // "ye 60 tha": a correction of what was saved.
         if (w.firstOrNull() in setOf("ye", "yeh", "yah", "is", "isko", "ise", "wo", "woh") && w.any { it in setOf("tha", "thi", "the", "thay") }) return true
         return false
+    }
+
+    /** "10000 diye hisab mein": the "hisab" at [i] is the account money given or taken went into, not a question. */
+    private fun intoAccount(w: List<String>, i: Int) =
+        w.getOrNull(i + 1) in setOf("me", "mein", "men", "main", "mai") && w.any { it in giveWords || it in getWords || it in returnWords }
+
+    /** A plan, wish or choice, not money that moved: "dalwana hai", "le lun", "karunga", "lun ga", "sochta hun", "500 ya 1000", "i want". */
+    private fun plan(w: List<String>): Boolean = w.indices.any { i ->
+        val x = w[i]
+        val next = w.getOrNull(i + 1)
+        x in wishWords || x in subjunctive || (x.length >= 6 && CAUSATIVE.containsMatchIn(x)) ||
+            (x.length >= 4 && x !in notFuture && FUTURE.containsMatchIn(x)) || (x in setOf("ga", "gi", "ge", "gay") && i > 0 && num(w[i - 1]) == null) ||
+            (x.length >= 4 && x !in notInfinitive && INFINITIVE.containsMatchIn(x) && next in mustWords) ||
+            (x == "plan" && (next in beWords || w.getOrNull(i - 1) in possessives)) || (x == "going" && next == "to") ||
+            // "petrol dalwa dena": asked to be done.
+            (x in setOf("dena", "lena") && i == w.lastIndex && w.none { it in saveWords }) ||
+            (x == "ya" && (maxOf(0, i - 3) until i).any { num(w[it]) != null } && (i + 1..minOf(w.lastIndex, i + 3)).any { num(w[it]) != null })
+    }
+
+    /** A filter in a question, never an amount: "500 se zyada", "above 100", "pichle 3 kharche", "top 3", "3 sab se bare". */
+    private fun filter(w: List<String>): Boolean = w.indices.any { i ->
+        val a = w.getOrNull(i + 1)
+        val b = w.getOrNull(i + 2)
+        num(w[i]) != null && ((a in fromWords && b in moreLess) || w.getOrNull(i - 1) in setOf("above", "over", "under", "below", "than", "upto") ||
+            (w.getOrNull(i - 1) in lastWords && a !in timeUnits && w.none { it in giveWords || it in getWords || it in returnWords }) ||
+            (a == "sab" && b in fromWords && w.getOrNull(i + 3) in biggest))
+    }
+
+    /** "500 nai diye", "nahi liye", "didn't pay": not given, not taken. */
+    private fun negated(w: List<String>) =
+        w.indices.any { w[it] in setOf("nai", "na", "nahi", "nahin", "nhi", "not", "didnt") && w.getOrNull(it + 1) in endVerbs && w.getOrNull(it + 1) !in beWords }
+
+    /** "500 diye the na": a check of what is saved, not a new entry. */
+    private fun checking(w: List<String>) = w.size >= 2 && (w.last() in setOf("na", "naa", "nah") && w[w.size - 2] in endVerbs ||
+        w[w.size - 2] == "ya" && w.last() in setOf("nahi", "nahin", "nhi", "nai"))
+
+    /**
+     * A clause that says how things are, not money that moved: a price or fact ("meri salary 50000 hai", "petrol 300 ho gaya"),
+     * a habit ("chai 60 ki milti hai", "roz 10000"), a balance ("40000 baqi hai", "opening balance 50000") or a request ("500 maange").
+     */
+    private fun statement(w: List<String>): Boolean {
+        if (w.indices.any { done(w, it) }) return false
+        // "500 kharcha hua hai", "sale ho gayi": money that moved, said with its noun.
+        val happened = w.any { it in setOf("hua", "hui", "hue", "huwa", "huwi", "gaya", "gayi", "gaye", "gya", "gyi", "gye", "gai") }
+        if (happened && w.any { it in spendWords || it in saleWords || it == "payment" }) return false
+        // English "is", "have" only before a number ("my rent is 15000"): "is mahine" is "this month".
+        return w.indices.any { i -> w[i] in nowWords && (w[i] !in setOf("is", "are", "am", "has", "have") || num(w.getOrNull(i + 1).orEmpty()) != null) } ||
+            w.any { it in balanceWords || it in requestWords } || (happened && "ho" in w)
+    }
+
+    /** Money that moved: given, taken, spent, sold, made, came ("diye", "kharida", "aaya"); "ki" only as a verb ("bharai ki"), not "60 ki". */
+    private fun done(w: List<String>, i: Int): Boolean {
+        val x = w[i]
+        if (w.getOrNull(i + 1) in setOf("raha", "rahi", "rahe", "rha", "rhi", "rhe")) return false
+        if (x == "ki") return i > 0 && num(w[i - 1]) == null && w.getOrNull(i + 1).let { it == null || it in beWords || it == "," || it in joiners }
+        return x in doneWords
+    }
+
+    /** A number that is a time, a count, a label or a phone number ("5 baje", "3 bachay", "class 5", "03001234567"), never money. */
+    private fun notAmount(w: List<String>, i: Int): Boolean = w.getOrNull(i + 1).let { it in timeUnits || it in countWords } ||
+        w.getOrNull(i - 1) in labelWords || (w[i].startsWith("0") && w[i].length >= 7) ||
+        // "1995 mein", "san 2015": a year (a round 2000 stays an amount: "2000 mein liya").
+        (num(w[i])?.let { it in 1900.0..2099.0 && it % 100.0 != 0.0 } == true && (w.getOrNull(i + 1) in yearAfter || w.getOrNull(i - 1) in yearBefore))
+
+    /**
+     * A clause with no one named is money when it says so: a money word or verb, a price ("500 ka"), a known thing, or only a
+     * thing and its amount ("cement 1300"). "main 1995 mein paida hua", "testing 123", "1000 baar shukriya" are not.
+     */
+    private fun moneySaid(w: List<String>, known: List<String>): Boolean {
+        val things = things(w)
+        return w.indices.any { i ->
+            done(w, i) || w[i] in moneyNouns || w[i] in currencyWords || w[i] in incomeWords || w[i] in saleWords || w[i] in spendWords || w[i] in loanWords ||
+                (num(w[i]) != null && !notAmount(w, i) && w.getOrNull(i + 1) in possessives)
+        } || things.any { x ->
+            x in extra || Parser.guessCategory(x) != null || shortThings.any { Understand.shortFor(x, it) } || known.any { k -> k.lowercase().split(' ').any { alike(x, it) } }
+        } || (things.size in 1..3 && w.all { it in things || num(it) != null || it in possessives || it in currencyWords || it in honorifics || it in bareWords })
+    }
+
+    /** The words of a clause that may name a thing or a person: not talk ("shukriya"), a count ("log") or a label ("class"). */
+    private fun things(w: List<String>) = w.filter { isContent(it) && it !in talkWords && it !in countWords && it !in timeUnits && it !in labelWords }
+
+    /**
+     * One short question before saving, as a careful bookkeeper asks: an entry said with "shayad", a number typed with letters
+     * ("5oo"), the very entry the last message saved, money back ten times what is owed, or a thousand times anything before.
+     */
+    private fun check(w: List<String>, typo: Boolean, saves: List<JSONObject>, c: Ctx): String? {
+        if (w.any { it in doubtWords }) return "Not sure? Save it anyway?"
+        if (typo) return "Did you mean " + saves.joinToString(" and ") { commas(it.optDouble("amount", it.optDouble("qty", 0.0))) } + "? Save it?"
+        if (w.none { it in againWords } && twins(saves, c)) return "That was just saved. Save it again?"
+        for (e in saves) {
+            val p = e.optString("person").ifBlank { null } ?: continue
+            val n = e.optDouble("amount", 0.0).takeIf { it > 0 } ?: continue
+            val owed = balance(p, c)
+            // "mohsin ne 12000 wapis kiye" when he owes 1,200: one zero too many.
+            if (e.optString("type") == "received_back" && owed > 0.5 && n == 10 * owed) return "$p owes you ${commas(owed)}. Save ${commas(n)} anyway?"
+            if (e.optString("type") == "paid_back" && owed < -0.5 && n == -10 * owed) return "You owe $p ${commas(-owed)}. Save ${commas(n)} anyway?"
+            val most = c.all.filter { it.person.trim().equals(p, true) }.maxOfOrNull { it.amount } ?: continue
+            if (n >= 100_000 && n >= 1000 * most) return "${commas(n)} is far more than anything with $p before. Save it anyway?"
+        }
+        return null
+    }
+
+    /** True when every entry of [saves] is one the last message saved: the same way, amount, person or thing, and day. */
+    private fun twins(saves: List<JSONObject>, c: Ctx): Boolean {
+        val before = c.all.filter { it.id in c.s.justSaved }
+        return before.isNotEmpty() && saves.all { e ->
+            val type = e.optString("type")
+            val way = sideOf(type)
+            val n = e.optDouble("amount", 0.0)
+            before.any { o ->
+                (if (n > 0) o.amount == n else o.qty == e.optDouble("qty", 0.0)) && o.person.trim().equals(e.optString("person").trim(), true) &&
+                    e.optString("date").ifBlank { day(c.s.now) } == day(o.date) &&
+                    if (way != 0.0) Math.signum(personEffect(o)) == way
+                    else (type == "income") == (o.type == Type.AAMDANI) && (o.item.equals(e.optString("item"), true) || o.category.label == e.optString("category"))
+            }
+        }
+    }
+
+    /** The app's own check before a save ends so; "haan" to it saves the message it asked about as said. */
+    private val SURE = Regex("""Save (?:it|it again|it anyway|[\d,.]+ anyway|[\d,.]+ (?:received|paid) to settle it)\?$""")
+    private val yesWords = setOf("kar", "do", "karo", "kardo", "krdo", "bilkul", "please", "again", "dobara", "sure", "yeah", "yep", "jee", "g", "haanji")
+
+    /** The message the app's own check asked about, when this one says yes to it ("haan", "ok save kar do"). */
+    private fun confirmed(s: LocalAgent.Said): String? {
+        if (!SURE.containsMatchIn(s.lastShown.trim()) || s.words.isEmpty() || s.words.size > 5) return null
+        return if (s.words.all { it in keepWords || it in yesWords }) asked(s) else null
+    }
+
+    /** What [notAnEntry] gives for a question or filter with an amount ("500 se zyada ke kharche"): no entry, but a question. */
+    const val QUESTION = "?"
+
+    /**
+     * Why the older rules must not save [text] as a new entry, as a short reply ("" for talk, [QUESTION] for a question);
+     * null when it may be one. The same reading as here: a plan, a check, a doubt, a question or filter, or no money in it
+     * at all ("mere 3 bachay hain").
+     */
+    fun notAnEntry(text: String, entries: List<Entry>): String? {
+        val w = words(prepare(text, text))
+        if (w.none { num(it) != null }) return null
+        val known = Goods.known(entries)
+        return when {
+            plan(w) -> "Okay. Tell me once it is done, and I'll save it."
+            checking(w) -> "Nothing saved. To check, ask like 'hamid ka hisab'."
+            negated(w) -> "Okay, nothing saved."
+            w.any { it in doubtWords } -> "Not sure? Tell me once you are, and I'll save it."
+            filter(w) || "?" in w || w.indices.any { i -> val x = w[i]
+                x in askWords || (x in rateWords && x != "rate" && !intoAccount(w, i)) || x.startsWith("report") || x.startsWith("entr") } -> QUESTION
+            // As here, money with no one and nothing named ("500 ka", "maine 500 diye") is no entry either.
+            split(w).all { cl ->
+                val x = cl.filter { it !in dayWords }
+                statement(x) || x.indices.none { num(x[it]) != null && !isQty(x, it) } || !moneySaid(x, known) ||
+                    (things(x).isEmpty() && x.none { it in spendWords || it in incomeWords || it in saleWords })
+            } -> ""
+            else -> null
+        }
+    }
+
+    /** Whether [text] says money moved ("petrol dalwaya", "salary mil gayi"), not a plan, a "nahi" or a question: then how much is asked. */
+    fun saysDone(text: String): Boolean {
+        val w = words(prepare(text, text))
+        return w.indices.any { done(w, it) } && !plan(w) && !negated(w) && "?" !in w && w.none { it in askWords }
     }
 
     // ---------- answers to the app's own questions ----------
@@ -827,6 +1198,9 @@ object LocalAdd : LocalAgent.Reader {
     private val LAST_RATE = Regex("""\(last ([\d.]+) (per 1000|each)\)""")
     private val CARD_RATE = Regex("""([\d.]+) (per 1000|each)""")
     private val keepWords = setOf("ok", "okay", "oky", "haan", "han", "ha", "yes", "ji", "same", "wohi", "wahi", "theek", "thik", "sahi", "save", "hai")
+    /** The words a rate is said with, besides its number. */
+    private val rateAnswerWords by lazy { priceWords + rateWords + perWords + eachWords + thousandWords + currencyWords + fromWords + keepWords +
+        setOf("ek", "aik", "one", "eent", "wali", "wala", "wale", "thousand", "hazar", "sau", "rupees", "only", "bas", "tha", "thi") }
 
     /** The message to read when this one answers the app's last question: the earlier message with the person picked, the count or the rate. */
     private fun followUp(s: LocalAgent.Said): String? {
@@ -856,7 +1230,8 @@ object LocalAdd : LocalAgent.Reader {
         }
         RATE.matchEntire(asked)?.let {
             val meant = asked(s)
-            if (meant == null || !answer) return null
+            // A rate is a number and rate words ("1100", "1100 per 1000", "12 rupay ki ek"); "petrol 500" is a new message.
+            if (meant == null || !answer || s.words.any { w -> num(w) == null && w !in rateAnswerWords }) return null
             val bare = s.words.size == 1 && num(s.words[0]) != null
             return meant + " " + s.counted + if (bare) " ke hisab se" else ""
         }
@@ -894,6 +1269,9 @@ object LocalAdd : LocalAgent.Reader {
     private fun day(ms: Long) = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ms))
 
     private fun plain(n: Double) = if (n == Math.floor(n)) n.toLong().toString() else n.toString()
+
+    /** An amount as the app writes it: "40,000". */
+    private fun commas(n: Double) = String.format(Locale.US, "%,.0f", n)
 
     private fun listed(names: List<String>) = if (names.size < 2) names.joinToString() else names.dropLast(1).joinToString(", ") + " or " + names.last()
 
@@ -952,8 +1330,10 @@ object LocalAdd : LocalAgent.Reader {
     private val unitWords = setOf("pcs", "pc", "piece", "pieces", "nag", "adad", "bori", "boriyan", "bag", "bags", "kg", "kilo", "kilos", "dozen", "darjan",
         "maund", "mann", "ton", "tons", "trolley", "trolly", "truck", "feet", "ft", "foot", "meter", "metre", "gaz", "litre", "liter", "ltr", "packet", "packets",
         "carton", "cartons", "box", "boxes", "than", "thaan", "jora", "joray", "suit", "suits")
-    private val priceWords = setOf("ka", "ki", "ke", "kay", "ky", "kaa")
-    private val rateWords = setOf("hisab", "hisaab", "hesab", "hisb", "rate")
+    private val priceWords = setOf("ka", "ki", "ke", "k", "kay", "ky", "kaa")
+    private val rateWords = setOf("hisab", "hisaab", "hesab", "hisb", "hsab", "hsaab", "hesaab", "rate")
+    /** Sacks and loads: "50 bori cement 1200 ki" is 1200 a sack. */
+    private val containerUnits = setOf("bori", "boriyan", "bag", "bags", "truck", "trolley", "trolly", "ton", "tons", "maund", "mann", "carton", "cartons")
     private val perWords = setOf("per", "fi", "har", "/")
     private val eachWords = setOf("each", "apiece")
     private val thousandWords = setOf("hazar", "hazaar", "thousand", "1000")
@@ -965,6 +1345,20 @@ object LocalAdd : LocalAgent.Reader {
         "buyer" to Sides.CUSTOMERS, "supplier" to Sides.SUPPLIERS, "suppliers" to Sides.SUPPLIERS, "vendor" to Sides.SUPPLIERS, "dealer" to Sides.SUPPLIERS
     )
     private val newWords = setOf("naya", "nayi", "naye", "new", "nya", "nye")
+    /** "yahan", "idhar", "isme": here, on the account just shown. */
+    private val hereWords = setOf("yahan", "yahaan", "yaha", "yhan", "idhar", "idher", "isme", "ismein", "ismain", "ismen")
+    /** "le gaya", "de gayi": a give or take said with "went", so the one named did it. */
+    private val stems = setOf("le", "de", "dey", "dy", "dee")
+    private val goneWords = setOf("gaya", "gayi", "gaye", "gya", "gyi", "gye", "gai", "gae")
+    /** "mujhe", "hamein": to the owner. */
+    private val meWords = setOf("mujhe", "mjhe", "mujhko", "hamein", "humein")
+    /** "mere liye", "apne liye": for the owner. */
+    private val ownWords = setOf("mere", "hamare", "apne")
+    private val forLiye = setOf("liye", "lie", "lye")
+    /** "poore paise", "sara udhaar": all of it. */
+    private val fullWords = setOf("poore", "poora", "pura", "poori", "puri", "sara", "sare", "saara", "saare", "saari", "full")
+    /** "maine", "humne": the owner did it. */
+    private val ownerWords = setOf("maine", "mene", "mainay", "humne", "hamne")
     private val familyWords = setOf("ammi", "ami", "amma", "abbu", "abu", "abba", "walid", "walida", "biwi", "bivi", "wife", "husband", "shohar", "beta", "beti",
         "bacha", "bache", "bachay", "bachon", "bachoon", "bacho", "bachchon", "kids", "children", "family", "behen", "bhen", "behan", "sister", "brother", "mother",
         "father", "parents", "gharwalon", "gharwale", "nana", "nani", "dada", "dadi", "chacha", "chachi", "mamu", "khala", "phuphi")
@@ -994,6 +1388,75 @@ object LocalAdd : LocalAgent.Reader {
     private val noWords = setOf("nahi", "nahin", "nhi", "nahee", "not", "didnt", "didn't", "mat", "agar", "if", "owe", "owes", "owed", "order", "dena", "dene",
         "lena", "lene", "dunga", "doonga", "dungi", "denge", "lunga", "loonga", "lenge", "will", "chahiye", "karunga", "karenge", "dega", "degi", "dengi",
         "lega", "legi", "aayega", "ayega", "aaega", "number", "nmbr")
+    /** Words of a plan or wish ("sochta hun", "chahiye", "i want to"), and of a choice not made yet ("le lun", "dalwaun"). */
+    private val wishWords = setOf("sochta", "sochti", "sochte", "soch", "socha", "sochi", "sochra", "sochna", "chahta", "chahti", "chahte", "chahiye",
+        "chahye", "chaiye", "chahie", "chahiay", "chaahiye", "irada", "iraada", "want", "wants", "wanna", "need", "needs", "planning", "gonna", "intend",
+        "should", "tomorrow")
+    private val subjunctive = setOf("lun", "loon", "lon", "loun", "lu", "doon", "dun", "du", "bhejun", "bhejoon", "kharidun", "kharidoon")
+    /** "dalwaunga", "karenge", "milega", "doge": what will be, not what was. */
+    private val FUTURE = Regex("""(?:unga|ungi|oonga|oongi|onga|ongi|enge|engi|oge|ogi|ega|egi)$""")
+    private val notFuture = setOf("lungi", "yogi", "omega", "challenge", "revenge")
+    /** "dalwana hai", "bhejne hain", "leni thi": what is to be done. */
+    private val INFINITIVE = Regex("""(?:na|ni|ne|nay|ny)$""")
+    private val notInfinitive = setOf("mahine", "mahina", "apne", "apna", "apni", "khana", "kirana", "sona", "pani", "purana", "purani", "rozana", "jurmana", "zamana", "kahani")
+    private val mustWords = setOf("hai", "hain", "hy", "he", "hen", "tha", "thi", "the", "thay", "thy", "chahiye", "chahye", "chaiye", "chahie", "chahta",
+        "chahti", "chahte", "padega", "parega", "padta", "parta", "hoga", "hogi")
+    /** "dalwaun", "mangwaun": a choice of what to have done. */
+    private val CAUSATIVE = Regex("""wa(?:un|on|oon)$""")
+    private val moreLess = setOf("zyada", "ziada", "zaida", "ziyada", "zayada", "zyda", "kam", "kum", "upar", "oopar", "uper", "opar", "neeche", "niche",
+        "nichay", "nichy", "more", "less")
+    private val lastWords = setOf("last", "pichle", "pichhle", "pichli", "pichhli", "pichly", "pichlay", "pichla", "akhri", "aakhri", "aakhiri", "akhiri",
+        "top", "latest", "recent")
+    private val biggest = setOf("bare", "bade", "bari", "bara", "bada", "barey", "barhe", "zyada", "ziada", "mehnge", "mehngi", "mehanga", "big", "biggest", "largest")
+    private val doubtWords = setOf("shayad", "shaayad", "shayed", "shyd", "shayd", "maybe", "perhaps", "probably")
+    /** "500 aur diye", "phir se", "dobara": one more of the same, said on purpose. */
+    private val againWords = setOf("aur", "phir", "fir", "dobara", "dubara", "again", "another", "more", "bhi")
+    /** Words that say how things are now, or always: "hai", "is", "roz", "raha". */
+    private val nowWords = setOf("hai", "hain", "hy", "hen", "he", "hoon", "hun", "hu", "is", "are", "am", "has", "have", "hota", "hoti", "hote",
+        "rehta", "rehti", "rehte", "raha", "rahi", "rahe", "rha", "rhi", "rhe", "roz", "rozana", "daily", "everyday", "every")
+    private val balanceWords = setOf("baqi", "baki", "baaqi", "bakaya", "baqaya", "bakaaya", "baqaaya", "balance", "opening", "remaining", "pending",
+        "outstanding", "galla", "galle", "gallay", "owe", "owes", "owed")
+    /** "500 maange", "mang raha tha": asked for, not given. */
+    private val requestWords = setOf("mang", "maang", "mange", "mangay", "mangey", "maange", "maangay", "maangey", "mangi", "maangi", "mangta", "mangti",
+        "mangte", "mangra", "mangna")
+    /** Money that moved: given, taken, spent, sold, made, came (not the bare "give", "pay" of a habit or a plan). */
+    private val doneWords by lazy {
+        giveWords + getWords + spendWords + sellWords + inWords + returnWords + makeWords + endVerbs - beWords - setOf("ki", "dena", "kharch", "kharcha",
+            "kharche", "kharchay", "give", "gives", "pay", "send", "lend", "transfer", "get", "take", "receive", "recieve", "collect", "borrow", "spend",
+            "buy", "sell", "sells", "make", "supply", "return", "repay", "back", "wapis", "wapas", "waps", "wapsi", "vapis", "vapas", "vaapis", "waapis")
+    }
+    /** After a number: people, animals, time, sizes, scores and other counts, never money. */
+    private val countWords = setOf("log", "logon", "logo", "loag", "bande", "banday", "bandey", "aadmi", "admi", "afrad", "insan", "insaan", "bachay",
+        "bache", "bachey", "bachy", "bche", "bachon", "bachche", "bachchay", "bacche", "bachhe", "kids", "kid", "children", "child", "beti", "betiyan",
+        "betian", "betiya", "bete", "betay", "bhaiyon", "behnein", "behnen", "behne", "behen", "behan", "bahen", "brothers", "brother",
+        "sisters", "sister", "sons", "son", "daughters", "daughter", "dost", "doston", "dosto", "friends", "friend", "mehman", "mehmaan", "guests", "guest",
+        "members", "member", "students", "student", "larke", "larkay", "larkiyan", "people", "persons", "players", "mazdoor", "mazdur", "mazdooron",
+        "workers", "worker", "bakriyan", "bakri", "bakre", "bakray", "bhains", "murgi", "murgiyan", "janwar", "goats", "cows", "min", "mins", "sec", "secs",
+        "second", "seconds", "ghanton", "hrs", "hr", "baar", "dafa", "dafaa", "times", "percent", "pct", "fisad", "feesad", "degree", "degrees", "km",
+        "kilometer", "kilometre", "kilometers", "miles", "cm", "inch", "inches", "mm", "marla", "kanal", "acre", "manzil", "floor", "run", "runs",
+        "wicket", "wickets", "goal", "goals", "marks", "number", "numbers", "nambar", "point", "points", "overs", "qadam", "steps", "step", "namaz",
+        "namazein", "rakat", "rakaat", "kamre", "kamra", "kamron", "rooms", "cheezen", "cheezein", "cheezain", "cheezon", "chizen", "chizein", "items",
+        "model", "class", "pages", "safhe", "chapter")
+    /** After a number, things counted by the piece ("2 roti", "3 cup chai"): how many, not what they cost. */
+    private val pieceWords = setOf("roti", "rotiyan", "rotian", "chapati", "naan", "anday", "ande", "anda", "eggs", "egg", "cup", "cups", "glass",
+        "glasses", "plate", "plates", "kitab", "kitaben", "kitabein", "kitabain", "books", "book")
+    /** Around a number that is a year: "1995 mein", "san 2015". */
+    private val yearAfter = setOf("mein", "me", "main", "men", "se", "tak", "model")
+    private val yearBefore = setOf("san", "sun", "year", "since", "in", "saal")
+    /** Before a number, what it names: "class 5", "model 2015", "room 205", "umar 35". */
+    private val labelWords = setOf("class", "model", "room", "number", "nambar", "roll", "umar", "umr", "age", "height", "weight", "wazan", "score",
+        "chapter", "page", "floor", "flat", "seat", "version", "grade", "size", "year", "temperature", "temp", "level", "gate", "platform", "testing", "test",
+        "mic", "channel")
+    /** Words of talk around a number, never a thing bought: "1000 shukriya", "5 min ruko", "ek dum 100% theek". */
+    private val talkWords = setOf("shukriya", "shukria", "thanks", "thank", "thankyou", "ruko", "ruk", "rukiye", "wait", "testing", "test", "mic",
+        "check", "checking", "hello", "mubarak", "happy", "congrats", "congratulations", "dum", "bilkul", "sach", "jhoot", "sure")
+    /** Words that may stand with a thing and its amount and nothing else ("500 mithai pe", "chai 50 ke liye"). */
+    private val bareWords = setOf("par", "pe", "pr", "py", "mein", "me", "main", "men", "ke", "liye", "lie", "aur", "ar", "and", "or")
+    /** People paid for a service, never a new account: "naai ko 300", "makan malik ko 20000 kiraya". */
+    private val roleWords = setOf("malik", "landlord", "maulvi", "molvi", "moulvi", "imam", "naai", "nai", "hajjam", "hajam", "dhobi", "darzi", "tailor",
+        "plumber", "electrician", "mistri", "mechanic", "driver", "chowkidar", "chokidar", "guard", "maasi", "maid", "kaamwali", "sweeper", "mali")
+    /** After a short stem these make it a verb ("kha liya"), not a name. */
+    private val afterStem = setOf("liya", "liye", "li", "lia", "lo", "le", "lena", "diya", "diye", "di", "dia", "gaya", "gayi", "gaye", "gya", "raha", "rahi", "rahe")
     private val numberWords = mapOf("teen" to "3", "char" to "4", "chaar" to "4", "panch" to "5", "paanch" to "5", "chhe" to "6", "saat" to "7", "aath" to "8",
         "das" to "10", "dus" to "10", "gyarah" to "11", "barah" to "12", "terah" to "13", "chaudah" to "14", "chauda" to "14", "pandrah" to "15", "pandra" to "15", "solah" to "16", "satrah" to "17", "satra" to "17",
         "atharah" to "18", "unees" to "19", "bees" to "20", "pachees" to "25", "tees" to "30", "chalees" to "40", "chalis" to "40", "pachas" to "50",
@@ -1007,7 +1470,8 @@ object LocalAdd : LocalAgent.Reader {
     private val saveWords = setOf("likh", "likho", "likhdo", "likhlo", "save", "add", "darj", "note", "record")
     private val possessives = setOf("k", "ka", "ke", "ki", "kay", "ky")
     private val stop = setOf("ko", "ku", "kou", "koo", "ne", "nay", "ny", "nei", "se", "say", "sy", "sey", "sai", "sae", "ka", "ki", "ke", "kay", "ky", "kaa",
-        "mein", "me", "mai", "main", "mujhe", "mjhe", "maine", "mene", "mainay", "hum", "ham", "humne", "hamne", "apne", "apni", "apna", "mera", "meri", "mere",
+        "mein", "me", "mai", "main", "mujhe", "mjhe", "maine", "mene", "mainay", "hum", "ham", "humne", "hamne", "mujh", "mujhse", "humse", "hamse", "tujh",
+        "tujhse", "aapse", "apse", "apne", "apni", "apna", "mera", "meri", "mere",
         "hamara", "hamari", "hamare", "tum", "tumne", "aap", "aapne", "ap", "par", "pe", "pr", "py", "tak", "liye", "lie", "lye", "wala", "wali", "wale", "walay",
         "walon", "waly", "walo", "aur", "or", "orr", "and", "ya", "bhi", "bi", "hi", "to", "tou", "from", "for", "of", "on", "at", "the", "a", "an", "my", "our",
         "your", "i", "we", "it", "its", "this", "that", "these", "those", "ye", "yeh", "yah", "wo", "woh", "vo", "voh", "us", "is", "un", "in", "iss", "uss",
@@ -1016,7 +1480,7 @@ object LocalAdd : LocalAgent.Reader {
         "kr", "karke", "krke", "karo", "kro", "do", "lo", "hoga", "hogi", "ho", "was", "were", "are", "am", "be", "been", "has", "have", "had", "with", "by",
         "ek", "aik", "one", "koi", "kuch", "sab", "sabko", "sare", "sari", "saray", "sara", "bohat", "bahut", "zyada", "thora", "thoda", "please", "plz",
         "pls", "yar", "yaar", "ok", "okay", "acha", "theek", "haan", "han", "taraf", "likh", "likho", "likhdo", "likhlo", "save", "add", "darj", "note", "record",
-        "entry", "entries", "per", "fi", "har", "rate", "hisab", "hisaab", "hesab", "each", "naya", "nayi", "naye", "new", "nya", "nye", "dain", "dein", "den",
+        "entry", "entries", "per", "fi", "har", "rate", "hisab", "hisaab", "hesab", "hsab", "each", "naya", "nayi", "naye", "new", "nya", "nye", "dain", "dein", "den",
         "jee", "g", "sir", "madam", "karaye", "karwaye", "karwaya", "karaya", "karwai", "karwayi", "kraye", "raat", "subah", "shaam",
         "sham", "dopahar", "morning", "evening", "night", "tonight", "assalam", "salam", "aoa", "alaikum", "walaikum", "hello", "hey", "mahine", "pichle", "pichhle", "agle", "last", "next", "month",
         "dono", "teeno", "both", "everyone", "sabhi", "upar", "andar", "baad", "pehle", "pehlay", "ago", "before", "day", "din", "date", "tareekh", "week", "hafta", "mahina")

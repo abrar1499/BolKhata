@@ -67,6 +67,12 @@ class LocalAddTest {
         saves("javed ko 300 diya") { has(Type.DIYA, "Mohsin Javed", 300.0) }
     }
 
+    @Test fun hisabMeinAfterGivingIsTheirAccount() {
+        saves("mohsin ko 1000 diye hisab mein") { has(Type.DIYA, "Mohsin Javed", 1000.0) }
+        // Put on the account with no giving or taking said: which way is not known, so nothing is saved.
+        Books().run { say("mohsin ke hisab mein 1000 daal do"); assertTrue(added.isEmpty()) }
+    }
+
     @Test fun putOnSomeonesNameIsGiven() {
         saves("mohsin k nam 1000 likho") { has(Type.DIYA, "Mohsin Javed", 1000.0) }
         saves("mohsin ke naam 1000 likh do") { has(Type.DIYA, "Mohsin Javed", 1000.0) }
@@ -167,6 +173,7 @@ class LocalAddTest {
     @Test fun salaryCame() = saves("salary 30000 aayi") { has(Type.AAMDANI, amount = 30_000.0) }
     @Test fun rentReceived() = saves("dukan ka kiraya 5000 mila") { has(Type.AAMDANI, amount = 5_000.0) }
     @Test fun daysAgo() = saves("3 din pehle petrol 100") { has(Type.KHARCHA, amount = 100.0, cat = Cat.TRANSPORT) && dayOf(added[0].date) == dayOf(now - 3 * day) }
+    @Test fun weeksAgo() = saves("1 hafta pehle 500 petrol") { has(Type.KHARCHA, amount = 500.0, cat = Cat.TRANSPORT) && dayOf(added[0].date) == dayOf(now - 7 * day) }
 
     // ---- questions back, and their answers
 
@@ -302,5 +309,222 @@ class LocalAddTest {
         assertTrue(c.has(Type.SALE, "Ashraf", 500.0, qty = 5.0, item = "Cheni"))
         // Telling someone something is not money.
         assertNull(Books().say("hamid ko bata diya")?.text?.takeIf { it.startsWith("How much") })
+    }
+
+    // ---- talk, plans, checks and counts with a number save nothing
+
+    @Test fun talkWithANumberSavesNothing() = listOf("mere 3 bachay hain", "hum 5 log hain ghar mein", "aaj 40 degree garmi hai",
+        "battery 20 percent reh gayi hai", "meri salary 50000 hai", "my rent is 15000", "aaj kal chai 60 ki milti hai", "petrol 300 ho gaya hai",
+        "main 1995 mein paida hua", "1000 baar shukriya", "testing 123", "i have 3 kids", "pakki eent 12000 ki hazar bik rahi hai market mein",
+        "zubair bahut tez bharai karta hai roz 10000", "hamid ke 3 bache hain", "hamid ne 2000 maange").forEach { leaves(it) }
+
+    @Test fun plansWishesAndChoicesSaveNothing() = listOf("kal 500 ka petrol dalwana hai", "sochta hun 2000 ka phone le lun", "kal petrol dalwaunga 1000 ka",
+        "iss mahine 10000 ghar bhejne hain", "petrol 500 ka dalwaun ya 1000 ka", "i want to buy a phone for 20000", "next week 5000 bonus milega",
+        "kal hamid 5000 eent banayega").forEach { leaves(it) }
+
+    @Test fun checksFiltersAndChangesSaveNothing() = listOf("nargis ne 2000 diye the na", "500 se zyada ke kharche", "pichle 3 kharche", "top 3 expenses",
+        "3 sab se bare kharche", "expenses above 100", "aakhri entry 50 ki kar do", "commission 700 ko kal ki bana do", "hamid ko 500 nai diye").forEach { leaves(it) }
+
+    @Test fun countsAreNotTheMoney() {
+        saves("12 anday 360") { has(Type.KHARCHA, amount = 360.0, cat = Cat.KHANA, qty = 12.0) }
+        saves("12 anday 25 rupay ka ek") { has(Type.KHARCHA, amount = 300.0, qty = 12.0) }
+        saves("aaj 3 cheezen li chai 50 biscuit 20 aur doodh 100", 3) {
+            has(Type.KHARCHA, amount = 50.0) && has(Type.KHARCHA, amount = 20.0) && has(Type.KHARCHA, amount = 100.0)
+        }
+        saves("doodh 120 roti 40", 2) { has(Type.KHARCHA, amount = 120.0) && has(Type.KHARCHA, amount = 40.0) }
+        leaves("main ne aaj 2 roti khayi")
+        leaves("maine kal 3 cup chai piya")
+    }
+
+    @Test fun oneAmountIsOneEntry() {
+        saves("hamid ko 500 diye 500") { has(Type.DIYA, "Hamid Akram", 500.0) }
+        saves("hamid ne mujh se 500 liye") { has(Type.DIYA, "Hamid Akram", 500.0) }
+        saves("nargis ki taraf se 5000 aslam ne diye") { has(Type.WAPIS_MILA, "Nargis Salim Rashid", 5_000.0) }
+        saves("nargis ka 15000 aa gaya") { has(Type.WAPIS_MILA, "Nargis Salim Rashid", 15_000.0) }
+    }
+
+    @Test fun aServiceIsPaidNotLent() {
+        saves("naai ko 300 diye") { has(Type.KHARCHA, amount = 300.0, cat = Cat.PERSONAL) }
+        saves("makan malik ko 20000 kiraya diya") { has(Type.KHARCHA, amount = 20_000.0, cat = Cat.RENT) && added[0].note == "Malik" }
+        assertNull(Books().say("khana kha liya")?.text?.takeIf { it.contains("Salim") })
+    }
+
+    @Test fun aBalanceSaidIsAskedAboutNotSaved() = Books().run {
+        assertEquals("", say("nargis ko 40000 udhaar baqi hai")?.text)
+        assertEquals("Nargis Salim Rashid|40000.0", ask)
+        assertTrue(added.isEmpty())
+    }
+
+    @Test fun theSameEntryAgainIsAskedFirst() = Books().run {
+        say("hamid ko 500 diye")
+        assertEquals("That was just saved. Save it again?", say("hamid ko 500 diye")?.text)
+        assertEquals(1, added.size)
+        say("haan")
+        assertEquals(2, added.size)
+        // Said on purpose: saved at once.
+        say("hamid ko 500 aur diye")
+        assertEquals(3, added.size)
+    }
+
+    @Test fun aSlipOrADoubtIsAskedFirst() {
+        Books().run {
+            assertEquals("Mohsin Javed owes you 1,200. Save 12,000 anyway?", say("mohsin ne 12000 wapis kiye")?.text)
+            assertTrue(added.isEmpty())
+            say("ji haan")
+            assertTrue(has(Type.WAPIS_MILA, "Mohsin Javed", 12_000.0))
+        }
+        Books().run { assertEquals("Not sure? Save it anyway?", say("hamid ko 500 diye the shayad")?.text); assertTrue(added.isEmpty()) }
+        Books().run { assertEquals("Did you mean 500? Save it?", say("hamid ko 5oo diye")?.text); say("haan"); assertTrue(has(Type.DIYA, "Hamid Akram", 500.0)) }
+        Books().run { assertTrue(say("hamid ko 50000000 diye")?.text.orEmpty().endsWith("Save it anyway?")); assertTrue(added.isEmpty()) }
+        // Money back that is not ten times what is owed is saved as said.
+        saves("salim khan se 1500 mile") { has(Type.WAPIS_MILA, "Salim Khan", 1_500.0) }
+    }
+
+    @Test fun theOneNamedDidItWithNoMarker() {
+        // "le gaya": the person took it, so it was given to them; "mujhe de gayi": they gave it to the owner.
+        saves("hamid 500 le gaya") { has(Type.DIYA, "Hamid Akram", 500.0) }
+        saves("salim khan 500 le gaya") { has(Type.DIYA, "Salim Khan", 500.0) }
+        saves("hamid aaj aaya tha 500 le gaya") { has(Type.DIYA, "Hamid Akram", 500.0) }
+        saves("nargis mujhe 10000 de gayi") { has(Type.WAPIS_MILA, "Nargis Salim Rashid", 10_000.0) }
+        saves("mohsin 500 de gaya") { has(Type.WAPIS_MILA, "Mohsin Javed", 500.0) }
+        // With no such word the owner still did it.
+        saves("hamid 500 diye") { has(Type.DIYA, "Hamid Akram", 500.0) }
+    }
+
+    @Test fun moneyFromSomeoneOwingNothingIsTaken() {
+        saves("aslam se 2000 liye") { has(Type.LIYA, "Aslam", 2_000.0) }
+        saves("zubair ne 1000 diye") { has(Type.LIYA, "Zubair Latif", 1_000.0) }
+        saves("aslam 2000 de gaya") { has(Type.LIYA, "Aslam", 2_000.0) }
+        // Someone who owes pays it back; given money earlier in the same message counts too.
+        saves("salim khan se 300 mile") { has(Type.WAPIS_MILA, "Salim Khan", 300.0) }
+        saves("aslam ko 5000 diye aur aslam se 2000 mile", 2) { has(Type.DIYA, "Aslam", 5_000.0) && has(Type.WAPIS_MILA, "Aslam", 2_000.0) }
+    }
+
+    @Test fun aGiftReceivedIsIncome() {
+        saves("eidi mili 2000") { has(Type.AAMDANI, amount = 2_000.0) }
+        saves("zakat mili 2000") { has(Type.AAMDANI, amount = 2_000.0) }
+        saves("shadi pe salami mili 5000") { has(Type.AAMDANI, amount = 5_000.0) }
+        // Given, it is spent.
+        saves("zakat di 2000") { has(Type.KHARCHA, amount = 2_000.0, cat = Cat.CHARITY) }
+        saves("petrol mila 300 ka") { has(Type.KHARCHA, amount = 300.0, cat = Cat.TRANSPORT) }
+    }
+
+    @Test fun paidForSomeone() {
+        // Paid to someone new for a saved person: on that person's account, the one paid in the note.
+        saves("maine hamid ke liye aslam ko 1000 diye") { has(Type.DIYA, "Hamid Akram", 1_000.0) && added.single().note == "Aslam" }
+        // Hamid paid for the owner's petrol: the owner's expense, and money taken from Hamid.
+        saves("hamid ne mere liye 500 ka petrol dalwaya", 2) { has(Type.KHARCHA, amount = 500.0, cat = Cat.TRANSPORT) && has(Type.LIYA, "Hamid Akram", 500.0) }
+        // "for" something, not someone: an expense with a note.
+        saves("hamid ke liye 500 ki dawai li") { has(Type.KHARCHA, amount = 500.0, cat = Cat.SEHAT) }
+    }
+
+    @Test fun goodsGivenBySomeoneAreBought() {
+        saves("nargis ne 5000 kachi eent di 1000 per 1000") { has(Type.PURCHASE, "Nargis Salim Rashid", 5_000.0) }
+        saves("nargis ko 1000 eent di 12 rupay ki ek") { has(Type.SALE, "Nargis Salim Rashid", 12_000.0) }
+    }
+
+    @Test fun aWholeAccountPaidIsAskedFirst() {
+        Books().run {
+            assertEquals("Nargis Salim Rashid owes you 60,000. Save 60,000 received to settle it?", say("nargis ne poore paise de diye")?.text)
+            assertTrue(added.isEmpty())
+            say("haan")
+            assertTrue(has(Type.WAPIS_MILA, "Nargis Salim Rashid", 60_000.0))
+        }
+        Books().run {
+            assertEquals("You owe Zubair Latif 3,000. Save 3,000 paid to settle it?", say("maine zubair ko sare paise de diye")?.text)
+            assertTrue(added.isEmpty())
+        }
+        // The words and the books do not agree: no settling ("sare paise" to someone who owes).
+        Books().run { assertTrue(say("maine mohsin ko sare paise de diye")?.text.orEmpty().let { "settle" !in it }); assertTrue(added.isEmpty()) }
+    }
+
+    /** The latest [weekday] up to today (a week back when today is one and [last] is said). */
+    private fun latest(weekday: Int, last: Boolean = false): String {
+        val c = java.util.Calendar.getInstance().apply { timeInMillis = now }
+        val back = ((c.get(java.util.Calendar.DAY_OF_WEEK) - weekday + 7) % 7).let { if (it == 0 && last) 7 else it }
+        return dayOf(now - back * day)
+    }
+
+    @Test fun aWeekdayIsTheDayNotAPerson() {
+        saves("jumma ko 500 ka petrol") { has(Type.KHARCHA, amount = 500.0, cat = Cat.TRANSPORT) && dayOf(added[0].date) == latest(java.util.Calendar.FRIDAY) }
+        saves("pichle itwar ko 50 ki chai pi") { has(Type.KHARCHA, amount = 50.0, item = "chai") && dayOf(added[0].date) == latest(java.util.Calendar.SUNDAY, true) }
+        saves("last friday lunch 600") { has(Type.KHARCHA, amount = 600.0, item = "lunch") && added[0].item.equals("Lunch", true) }
+        saves("pichli 5 tareekh ko kiraya 15000") { has(Type.KHARCHA, amount = 15_000.0, cat = Cat.RENT) && added[0].person.isBlank() }
+        saves("aaj se 3 din pehle 250 ka doodh") { has(Type.KHARCHA, amount = 250.0) && dayOf(added[0].date) == dayOf(now - 3 * day) }
+        // Someone named with the day stays the person.
+        saves("hamid ko juma ko 500 diye") { has(Type.DIYA, "Hamid Akram", 500.0) && dayOf(added[0].date) == latest(java.util.Calendar.FRIDAY) }
+    }
+
+    @Test fun scriptWordsReadWhole() {
+        saves("कमीशन आया 1500") { has(Type.AAMDANI, amount = 1_500.0, item = "commission") }
+        saves("آج میں 15 کا ناشتہ ڈال دو") { has(Type.KHARCHA, amount = 15.0, item = "nashta") }
+        saves("आज का तीस रुपये लंच और पंद्रह रुपये डिनर लिख दो", 2) { has(Type.KHARCHA, amount = 30.0, item = "lunch") && has(Type.KHARCHA, amount = 15.0, item = "dinner") }
+    }
+
+    @Test fun putItInIsNoLentils() {
+        saves("15 ka nashta daal do") { has(Type.KHARCHA, amount = 15.0, item = "nashta") }
+        saves("dukan pe 200 ki dal li") { has(Type.KHARCHA, amount = 200.0, item = "dal") }
+    }
+
+    @Test fun hereIsTheAccountJustShown() = Books().run {
+        val shown = """{"persons":["Salim Khan"]}"""
+        LocalAgent.run("yahan par 300 diye likh do", host, now, previous = shown)
+        LocalAgent.run("500 cash received me dal do", host, now, previous = shown)
+        assertTrue(added.map { it.type.name + " " + it.person + " " + it.amount }.toString(), has(Type.DIYA, "Salim Khan", 300.0) && has(Type.WAPIS_MILA, "Salim Khan", 500.0))
+        assertEquals(2, added.size)
+    }
+
+    @Test fun hereWithNoAccountShownIsNoEntry() = leaves("yahan par 300 diye likh do")
+
+    @Test fun anAmountSaidInPartsIsOne() {
+        saves("hamid ko 2 hazar 500 diye") { has(Type.DIYA, "Hamid Akram", 2_500.0) }
+        saves("5 hazar 500 ka rashan") { has(Type.KHARCHA, amount = 5_500.0) }
+    }
+
+    @Test fun goodsByCountAndThePriceOfOne() {
+        saves("50 bori cement 1200 ki") { has(Type.KHARCHA, amount = 60_000.0, qty = 50.0, item = "cement") }
+        saves("10 kg cheeni 150 ki kg") { has(Type.KHARCHA, amount = 1_500.0, qty = 10.0) }
+        saves("50 bags cement bought at 1200 each") { has(Type.KHARCHA, amount = 60_000.0, qty = 50.0) }
+        saves("adha kilo gosht 800") { has(Type.KHARCHA, amount = 800.0, qty = 0.5, item = "gosht") && added[0].unit == "kilo" }
+        saves("20 bori khaad 3500 ki li tariq traders se") { has(Type.PURCHASE, "Tariq Traders", 70_000.0, qty = 20.0) }
+        saves("bought 20 bags cement from tariq traders at 1200 each") { has(Type.PURCHASE, "Tariq Traders", 24_000.0, qty = 20.0) }
+        saves("1000 eent li tariq traders se 11000 ke hisab se") { has(Type.PURCHASE, "Tariq Traders", 11_000.0, qty = 1_000.0) }
+        saves("aaj 2000 eent bechi cash 12500 rate") { has(Type.SALE, amount = 25_000.0, qty = 2_000.0) && added[0].paid }
+        // A whole price said as one stays the price.
+        saves("5 kg cheeni 750 ki") { has(Type.KHARCHA, amount = 750.0, qty = 5.0) }
+        saves("tariq traders se 50 bori cement 60000 ki li") { has(Type.PURCHASE, "Tariq Traders", 60_000.0, qty = 50.0) }
+        saves("nargis ko 2000 eent 24000 ki di") { has(Type.SALE, "Nargis Salim Rashid", 24_000.0) }
+    }
+
+    @Test fun aRateSaidAfterTheCount() {
+        saves("hamid nay 5000 kachi int bnai 1100 k hisab sy") { has(Type.PURCHASE, "Hamid Akram", 5_500.0, qty = 5_000.0) }
+        saves("hamid ne 5 hazar eent banai 1100 k hisab se") { has(Type.PURCHASE, "Hamid Akram", 5_500.0, qty = 5_000.0) }
+        saves("حامد نے 5000 کچی اینٹ بنائی 1100 کے حساب سے") { has(Type.PURCHASE, "Hamid Akram", 5_500.0) }
+        // Near the last rate (300 per 1000), far from a whole price: the rate.
+        saves("zubair ki 8000 bharai 0.35 rupay") { has(Type.PURCHASE, "Zubair Latif", 2_800.0, qty = 8_000.0) }
+        saves("hamid ne 5000 eent banai 1000 ke hisab se phir 3000 aur banai", 2) { has(Type.PURCHASE, "Hamid Akram", 3_000.0, qty = 3_000.0) }
+        saves("nargis ko 1000 pakki eent di 12000 ke hisab se 5000 cash liye", 2) {
+            has(Type.SALE, "Nargis Salim Rashid", 12_000.0) && has(Type.WAPIS_MILA, "Nargis Salim Rashid", 5_000.0) && added.none { it.paid }
+        }
+    }
+
+    @Test fun aRateIsAskedForTheThingWithNone() = Books().run {
+        keepRate = false
+        assertEquals("What rate for 500 Kachi eent?", say("nargis ko 1000 pakki eent aur 500 kachi eent bechi")?.text)
+        assertEquals("What rate for 5 Cheeni?", say("hamid ko 5 kg cheeni di")?.text)
+        assertEquals("What rate for 10000 Bharai (last 300 per 1000)?", say("zubair ne das hazar eent bhari")?.text)
+        assertEquals("What rate for 2000 Pakki eent (last 12000 per 1000)?", say("2000 pakki eent bechi")?.text)
+        assertTrue(added.isEmpty())
+        // A new message instead of the rate: only that is saved.
+        say("hamid ne 5000 kachi eent banai")
+        say("petrol 500")
+        assertEquals(listOf(Type.KHARCHA), added.map { it.type })
+    }
+
+    @Test fun praiseIsNoNewAccount() = Books().run {
+        val before = setup.people
+        assertEquals("Good to hear!", LocalAgent.run("nargis bahut achi customer hai", host, now)?.text)
+        assertEquals("Good to hear!", LocalAgent.run("hamid is a good worker", host, now)?.text)
+        assertEquals(before, setup.people)
     }
 }

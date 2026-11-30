@@ -1394,7 +1394,7 @@
 {"name": "zubair-ka-advance-asks", "turns": ["zubair ka advance 1000"], "kind": "save", "expect": {"saved": 0, "says": [], "notSays": [], "card": "no", "asks": "yes"}},
 {"name": "hamid-ka-likh-lo-asks", "turns": ["hamid ka 500 likh lo"], "kind": "save", "expect": {"saved": 0, "says": [], "notSays": [], "card": "no", "asks": "yes"}},
 {"name": "nargis-jama-kar-lo-asks", "turns": ["nargis ka 10000 jama kar lo"], "kind": "save", "expect": {"saved": 0, "says": [], "notSays": [], "card": "no", "asks": "yes"}},
-{"name": "nargis-de-gayi-aayi-thi-asks", "turns": ["nargis aayi thi 10000 de gayi"], "kind": "save", "expect": {"saved": 0, "says": [], "notSays": [], "card": "no", "asks": "yes"}},
+{"name": "nargis-de-gayi-aayi-thi-asks", "turns": ["nargis aayi thi 10000 de gayi"], "kind": "save", "expect": {"saved": 1, "saves": [{"type": "WAPIS_MILA", "amount": 10000, "person": "nargis"}], "says": [], "notSays": [], "card": "no", "asks": "no"}},
 {"name": "hamid-advance-sara-asks-amount", "turns": ["hamid ne apna sara advance wapis kar diya"], "kind": "save", "expect": {"saved": 0, "says": [], "notSays": [], "card": "no", "asks": "yes"}},
 {"name": "mohsin-sab-paise-asks-amount", "turns": ["mohsin ne sab paise wapis kar diye"], "kind": "save", "expect": {"saved": 0, "says": [], "notSays": [], "card": "no", "asks": "yes"}},
 {"name": "nargis-sara-udhaar-asks", "turns": ["nargis ne apna sara udhaar utar diya"], "kind": "save", "expect": {"saved": 0, "says": [], "notSays": [], "card": "no", "asks": "yes"}},

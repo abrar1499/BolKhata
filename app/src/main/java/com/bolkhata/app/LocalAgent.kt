@@ -176,10 +176,18 @@ object LocalTalk : LocalAgent.Reader {
     /** Words of a how-to question or a task: "delete kaise karte hain" is not "kaise ho". */
     private val doing = setOf("kar", "karte", "karti", "karna", "karun", "karoon", "karen", "karein", "kare", "karu", "karoo", "delete", "add", "save",
         "entry", "entries", "edit", "change", "likhna", "likhun", "hisab", "khata", "pdf", "report")
+    /** Praise of someone in an account ("nargis bahut achi customer hai", "hamid is a good worker"): talk, never a new account. */
+    private val praise = setOf("acha", "achi", "ache", "achha", "achhi", "achhe", "accha", "acchi", "acche", "good", "best", "great", "nice", "mehnati",
+        "imandar", "honest", "hardworking", "reliable", "zabardast", "behtareen", "kamal")
+    private val roles = setOf("customer", "customers", "grahak", "gahak", "client", "worker", "workers", "staff", "mazdoor", "karigar", "supplier",
+        "dealer", "vendor", "employee", "banda", "bandi", "insaan", "admi", "person")
+    /** Words that do put someone in an account ("staff mein daal do", "naya customer"). */
+    private val putting = setOf("daal", "dal", "dalo", "daalo", "daldo", "daaldo", "rakh", "rakho", "bana", "banao", "put", "make", "naya", "nayi", "new")
 
     override fun read(s: LocalAgent.Said): LocalAgent.Reply? = when {
         s.lastShown.trim().let { it.endsWith("?") || it.endsWith("or say yes.") } && s.words.all { it in nods } -> null
         s.words.any { it in doing } -> null
+        s.words.any { it in praise } && s.words.any { it in roles } && s.words.none { it in putting || it.any(Char::isDigit) } -> LocalAgent.Reply("Good to hear!")
         !NativeChatEngine.isSmallTalk(s.roman, s.now) -> null
         else -> LocalAgent.Reply(NativeChatEngine.interpret(s.roman, emptyList(), now = s.now).reply)
     }

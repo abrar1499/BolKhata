@@ -353,9 +353,10 @@ class AiEvalTest {
                 else -> ai() ?: mine()
             }
             handed += if (local) a == null || LocalAgent.weak(a, turn.said, roman) else !appFirst || gave
-            // The app's own assistant asks the rate with the last one filled in on its card: Save there keeps it ("ok").
+            // The app's own assistant asks the rate with the last one filled in on its card: Save there keeps it ("ok"). A corpus
+            // conversation is only what was typed: nothing is saved until its next turn answers.
             val rateAsked = a?.text.orEmpty()
-            if (local && Regex("""What rate for .+ \(last .+\)\?""").matches(rateAsked)) {
+            if (local && !c.route && Regex("""What rate for .+ \(last .+\)\?""").matches(rateAsked)) {
                 val then = recent + (if (recent.isBlank()) "" else "\n") + "Person: " + turn.said.take(200) + "\nApp: " + rateAsked
                 a = LocalAgent.run("ok", world.host, roman = "ok", previous = picked, justSaved = justSaved, lastShown = rateAsked, recent = then,
                     onTool = { name, input, result -> trace += "$name $input -> " + result.take(260) })

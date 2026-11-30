@@ -225,7 +225,9 @@ object NativeChatEngine {
                 if (hits.size in 2..4) return chat("Which " + hits.joinToString(" or ") + " do you mean?")
             }
         }
-        if (understood?.choices?.isNotEmpty() == true)
+        // A choice only between names spelt like a word said: "Aslam" sounds like Salim, but is a new name.
+        val saidWords = tokens(prepared.lowercase(Locale.ROOT))
+        if (understood?.choices?.isNotEmpty() == true && understood.choices.all { c -> tokens(c).any { n -> saidWords.any { spelt(it, n) } } })
             return chat("Which " + understood.choices.joinToString(" or ") + " do you mean?")
         if (understood?.kind == Understand.Kind.OPEN_KHATA && !understood.contact.isNullOrBlank())
             return Fixed("", "open", "", filter = Query.Filter(persons = listOf(understood.contact)))
@@ -258,6 +260,20 @@ object NativeChatEngine {
                     return Fixed("", "change", "", filter = Query.Filter(ids = rows.toSet()), set = mapOf("item" to name))
             }
 
+        // "hamid ko customer khate mein daal do": the account goes into a group, which the app does on the account itself.
+        if (has(words, setOf("dal", "daal", "dalo", "daalo", "daldo", "rakh", "rakho", "move", "shift", "put", "add", "kar", "karo", "kardo", "bana", "banao")))
+            words.indices.firstOrNull { i -> words[i] in setOf("khata", "khate", "account") && words.getOrNull(i - 1) in accountGroups }?.let { i ->
+                return chat("To put an account in ${accountGroups.getValue(words[i - 1])}, long-press it in Party, then Move.")
+            }
+        // "nargis ke khate mein 10000 jama kar do": money put on an account without saying who gave it to whom.
+        if (text.any(Char::isDigit) && has(words, setOf("khata", "khate", "account")) && !has(words, lent + borrowed + entryPointers + moved)) {
+            val n = Regex("""\d[\d,]*(?:\.\d+)?""").find(text)?.value.orEmpty()
+            val who = contacts.firstOrNull { it.isNotBlank() && lower.contains(it.lowercase(Locale.ROOT)) }
+            val name = who?.substringBefore(' ')?.lowercase(Locale.ROOT) ?: "ali"
+            return chat((if (who == null) "Whose account, and given or received?" else "Did you give $n to $who, or get it from them?") +
+                " Say like \"$name ko $n diye\" or \"$name se $n mile\".")
+        }
+
         val moveWords = setOf("move", "shift", "transfer", "send", "bhejo", "dal", "daal")
         if (has(words, moveWords) && has(words, setOf("khata", "account"))) {
             val destination = Accounts.khataNameMentionedIn(text, "", contacts)
@@ -279,13 +295,24 @@ object NativeChatEngine {
             if (payer == null) return chat("Who paid for that entry? Please give the person's saved name.")
             val selectionText = text.replace(payer, " ", ignoreCase = true)
             val filter = buildFilter(selectionText, contacts.filterNot { it.equals(payer, true) }, now, false)
-            return if (filter.from == null && filter.to == null && filter.cats.isEmpty() && filter.items.isEmpty() && filter.ids.isEmpty())
-                chat("Which expense did " + payer + " pay for? Add its date or item.")
-            else Fixed("", "paid_by", "", filter = filter, payer = payer)
+            val dated = filter.from != null || filter.to != null || filter.cats.isNotEmpty() || filter.ids.isNotEmpty()
+            // "nargis ne poore paise de diye": all of it, and no saved expense named, so money paid on the person's account.
+            val named = filter.items.any { it.length >= 3 && Query.select(entries, Query.Filter(types = setOf(Type.KHARCHA), items = listOf(it))).isNotEmpty() }
+            return when {
+                !dated && filter.items.isEmpty() -> chat("Which expense did " + payer + " pay for? Add its date or item.")
+                !dated && !named && has(words, fullWords) -> chat(owing(payer, entries, currency))
+                else -> Fixed("", "paid_by", "", filter = filter, payer = payer)
+            }
         }
 
-        val wantsReread = has(words, setOf("wrong", "galat", "ghalat", "reread", "re-read")) &&
-            has(words, setOf("entry", "entries", "wali", "wala", "last", "laptop", "petrol", "bill"))
+        // "entry kaise delete karte hain", "kya chat clear ho sakti hai": how to do it, never the deed.
+        howTo(words, text, contacts, now)?.let { return chat(it) }
+
+        // "petrol wali entry galat hai": a saved entry pointed at; "petrol pump wala galat tha", "last time galat hua" are talk.
+        val wrong = setOf("wrong", "galat", "ghalat", "reread", "re-read")
+        val wantsReread = has(words, wrong) && (has(words, setOf("entry", "entries", "record")) ||
+            words.indices.any { i -> words[i] in setOf("wali", "wala", "wale") && words.getOrNull(i - 1).let { it != null && (it.any(Char::isDigit) || it in entryPointers) } } ||
+            aboutBooks(words - wrong, true, entries, contacts) && words.any { savedWord(it, entries, contacts) })
         if (wantsReread) {
             val filter = buildFilter(text, contacts, now, false)
             return if (filter.isEmpty) chat("Which saved entry should I re-read? Give its item, person, or date.")
@@ -295,15 +322,16 @@ object NativeChatEngine {
         // "23 oct ki entry dikhao" only shows; it is never an edit.
         val showOnly = has(words, setOf("dikhao", "dikha", "show", "batao", "btao", "list", "kholo", "open", "search", "find", "dhoondo", "dhundo", "talash")) &&
             !has(words, setOf("change", "badlo", "edit", "update", "correct", "fix", "theek"))
-        val planned = if (showOnly) null else runCatching { Edits.plan(text, entries, now) }.getOrNull()
+        val planned = if (showOnly || !aboutSaved(words, lower, entries, contacts)) null else runCatching { Edits.plan(text, entries, now) }.getOrNull()
         if (planned != null) return Fixed("", "plan", "", plan = EditPlan(planned.changed, planned.deleted, planned.message))
 
         val delete = has(words, setOf("delete", "delet", "dlete", "del", "dl", "dlt", "remove", "hatao", "hata", "mitao", "مٹاؤ"))
         val clear = has(words, setOf("clear", "wipe"))
         val all = has(words, setOf("all", "every", "sab", "sari", "saari", "tamam", "everything"))
         // "Is saal ka kharcha kholo", "is mahine ka total kharcha open karein": open means show, not edit.
+        // "aaj dukan 9 baje kholi" opens the shop, not the books.
         if (has(words, setOf("open", "kholo", "khol", "kholen", "kholein")) && !has(words, setOf("khata", "account")) &&
-            (has(words, expense + income) || dateBounds(lower, now) != null)) {
+            (has(words, expense + income) || dateBounds(lower, now) != null) && aboutBooks(words, true, entries, contacts)) {
             val f = buildFilter(text, contacts, now, false)
             val what = if (has(words, setOf("total", "kitna", "kitne", "kitni", "sum"))) "sum" else "list"
             return Fixed("", "ask", "", what, if (f.types.isEmpty() && f.cats.isEmpty() && f.persons.isEmpty()) withTypes(f, setOf(Type.KHARCHA)) else f)
@@ -314,14 +342,26 @@ object NativeChatEngine {
             return Fixed("", "delete", "", filter = Query.Filter(from = b.from, to = b.to))
         }
         if (command?.action == Commands.Action.CLEAR_ALL) return Fixed("", "clear_all", "")
-        if (command?.action == Commands.Action.SEARCH)
-            return Fixed("", "ask", "", "list", buildFilter(command.query, contacts, now, false))
-        if (command?.action == Commands.Action.EDIT)
-            return Fixed("", "change", "", filter = buildFilter(command.query, contacts, now, false))
+        // "find my phone", "search karo google pe": a search of something the books do not hold is talk.
+        if (command?.action == Commands.Action.SEARCH) {
+            val f = buildFilter(command.query, contacts, now, false)
+            val books = f.isEmpty || f.from != null || f.persons.isNotEmpty() || f.types.isNotEmpty() || Query.select(entries, f).isNotEmpty() ||
+                (f.cats.isNotEmpty() && has(words, setOf("show", "dikhao", "dikha")))
+            return if (books && aboutBooks(tokens(command.query), true, entries, contacts)) Fixed("", "ask", "", "list", f) else talk(lower, now)
+        }
+        if (command?.action == Commands.Action.EDIT) {
+            val f = buildFilter(command.query, contacts, now, false)
+            // "dukan kholo": nothing saved is named, so it is talk.
+            return if (Query.select(entries, f).isNotEmpty() && aboutBooks(tokens(command.query), true, entries, contacts))
+                Fixed("", "change", "", filter = f) else talk(lower, now)
+        }
         if ((delete || clear) && !has(words, setOf("nahi", "nahin", "nhi", "not", "mat"))) {
             val f = buildFilter(text, contacts, now, false)
             if ((all || clear) && f.isEmpty) return Fixed("", "clear_all", "")
-            return if (f.isEmpty) chat("Which entries should I delete? Say a name, item or date.")
+            // Only words nothing saved holds ("purani baatein delete karo"): which ones is not known.
+            val unknown = f.from == null && f.persons.isEmpty() && f.cats.isEmpty() && f.types.isEmpty() && f.ids.isEmpty() && f.min == null &&
+                f.last == 0 && Query.select(entries, f).isEmpty()
+            return if (f.isEmpty || unknown) chat("Which entries should I delete? Say a name, item or date.")
             else Fixed("", "delete", "", filter = f)
         }
         // "last 20 mint me add ki", "pichle 2 ghante ki entries dikhao": what was entered lately is a list, not a new entry of 20.
@@ -329,14 +369,16 @@ object NativeChatEngine {
             has(words, setOf("add", "added", "dali", "daali", "dala", "entry", "entries", "entery", "enteries")))
             return Fixed("", "ask", "", "list", buildFilter(text, contacts, now, false))
 
-        if (lower.contains("how are you") || lower.contains("what can you do") ||
-            has(words, setOf("hello", "hi", "hey", "salam", "assalam", "thanks", "thank", "bye", "goodbye"))) {
+        if (lower.contains("how are you") || lower.contains("what can you do") || words.firstOrNull() == "hi" ||
+            has(words, setOf("hello", "hey", "salam", "assalam", "thanks", "thank", "bye", "goodbye"))) {
             return talk(lower, now)
         }
 
         // Reports use the requested period instead of silently defaulting yearly reports to this month;
         // a report with its own dates ("from 19 aug to today") is a normal question over those dates.
-        if (has(words, setOf("report", "reports", "summary", "overview")) && dateBounds(lower, now) == null) {
+        // "meeting ki summary likh do", "hisab chukta kar diya" are not about the books' report.
+        val report = has(words, setOf("report", "reports", "summary", "overview")) && aboutBooks(words, true, entries, contacts)
+        if (report && dateBounds(lower, now) == null) {
             val periodQuery = when {
                 has(words, setOf("last", "previous", "pichle", "pichhle")) && has(words, setOf("year", "yearly", "annual", "annually", "saal")) -> "last year spent"
                 has(words, setOf("year", "yearly", "annual", "annually", "saal")) -> "this year spent"
@@ -349,7 +391,7 @@ object NativeChatEngine {
         }
 
         // "Do aur do kitna hota hai", "5 x 12": plain sums are answered, not saved.
-        sum.find(NumberWords.convert(lower))?.let { m ->
+        (sum.find(prepared.lowercase(Locale.ROOT)) ?: sum.find(NumberWords.convert(lower)))?.let { m ->
             val a = m.groupValues[1].replace(",", "").toDouble()
             val b = m.groupValues[3].replace(",", "").toDouble()
             val v = when (m.groupValues[2]) {
@@ -366,12 +408,16 @@ object NativeChatEngine {
         val writes = has(words, setOf("likh", "likho", "likhdo", "likhna", "likhen", "likhein", "add", "save", "darj")) ||
             (has(words, setOf("khaya", "khaye", "khayi", "piya", "kiya", "kia", "liya", "lia", "kharida", "khareeda", "bhara")) &&
                 !has(words, setOf("kitna", "kitne", "kitni", "how", "much", "total", "sum", "show", "dikhao", "batao")) && !text.trim().endsWith("?"))
-        if (writes && text.any(Char::isDigit)) {
+        // Talk with a number ("mere 3 bachay hain"), a plan ("kal petrol dalwana hai"), a check ("500 diye the na"): no new entry,
+        // and no list either; a question with an amount ("500 se zyada ke kharche") is still answered as one.
+        val noEntry = runCatching { LocalAdd.notAnEntry(prepared, entries) }.getOrNull()
+        if (noEntry != null && noEntry != LocalAdd.QUESTION) return if (noEntry.isEmpty()) talk(lower, now) else chat(noEntry)
+        if (writes && text.any(Char::isDigit) && noEntry == null) {
             val p = runCatching { Parser.parse(text, now) }.getOrNull()
             if (p != null && (p.entries.isNotEmpty() || p.unclear.isNotEmpty())) return Fixed(text, "entry", "")
         }
 
-        if (isQuestion(lower)) {
+        if (isQuestion(lower, entries, contacts)) {
             val financial = has(words, setOf("profit", "nafa", "munafa", "loss", "stock", "balance", "owe", "owed", "qarz", "udhar"))
             val special = if (financial && !text.any(Char::isDigit)) runCatching { Questions.answer(text, entries, currency) }.getOrNull() else null
             if (special != null && special.text.isNotBlank()) return Fixed("", "chat", special.text)
@@ -406,13 +452,29 @@ object NativeChatEngine {
         }
 
         if (understood?.kind == Understand.Kind.DELETE_LAST) return Fixed("", "delete", "", filter = Query.Filter(last = 1))
-        if (understood?.kind == Understand.Kind.SUMMARY)
+        if (understood?.kind == Understand.Kind.SUMMARY && report)
             return Fixed("", "chat", Questions.answer("this month spent", entries, currency)?.text ?: "No saved transactions yet.")
-        if (runCatching { Parser.payStatus(text) }.getOrNull() != null) return Fixed(text, "entry", "")
+        if (noEntry == LocalAdd.QUESTION) return talk(lower, now)
+        // "kachi eint ke pese nahi diye": the payment of a saved sale or purchase, named by its thing or person, or as the last one;
+        // "paise nahi hain", "samjh nahi aaya" name none.
+        runCatching { Parser.payStatus(text) }.getOrNull()?.let { st ->
+            val trades = entries.filter { isTrade(it.type) }
+            val latest = has(words, setOf("last", "latest", "newest", "recent", "pichli", "pichhli", "akhri", "aakhri", "previous")) &&
+                has(words, setOf("entry", "entries", "record", "transaction", "stock", "sale", "sales", "purchase", "purchases", "item", "payment"))
+            // "nahi aaya" alone is "did not come": a payment says money, or pays ("diye", "ada", "received").
+            val pays = st.mentionsMoney || has(words, setOf("diye", "diya", "di", "dia", "paid", "pay", "ada", "chuka", "chukaye", "receive", "received",
+                "vasool", "vasooli", "collected", "udhaar", "udhar", "unpaid", "credit", "cash", "naqad"))
+            if (pays && (latest || st.keywords.any { k -> trades.any { e -> e.person.equals(k, true) || savedWord(k, listOf(e), emptyList()) } }))
+                return Fixed(text, "entry", "")
+        }
         val split = runCatching { Split.detect(text, contacts) }.getOrNull()
         val parsed = if (split == null) runCatching { Parser.parse(text, now) }.getOrNull() else null
-        if (split != null || (parsed != null && (parsed.entries.isNotEmpty() || parsed.unclear.isNotEmpty())))
+        if ((split != null || (parsed != null && (parsed.entries.isNotEmpty() || parsed.unclear.isNotEmpty()))) && text.any(Char::isDigit))
             return Fixed(text, "entry", "")
+        // No amount ("petrol dalwaya", "salary mil gayi"): money moved on a thing, so how much; "zubair ghar chala gaya" is talk.
+        if (text.none(Char::isDigit) && LocalAdd.saysDone(prepared) && aboutBooks(words, true, entries, contacts) &&
+            words.any { w -> w in expense || w in income || categories.values.any { w in it } || savedWord(w, entries, contacts) })
+            return chat("How much? e.g. \"${prepared.trim()} 50\"")
         // A word that is in saved entries ("easypaisa", "tamara"): those entries.
         val terms = words.filter { it !in stop && it.length >= 3 }
         if (terms.isNotEmpty() && words.size <= 4 && lower.none(Char::isDigit) && smallTalk(lower, now) == NOT_UNDERSTOOD &&
@@ -424,7 +486,7 @@ object NativeChatEngine {
     private val renameUrdu = Regex("""^(.+?)\s+(?:ka|ki|ke)\s+(?:khata\s+(?:ka\s+)?)?(?:naam|name)\s+(?:badal\s+(?:ke|kar|k)\s+)?(.+?)\s+(?:kar|kr|karo|kro|rakh|rakho|rakhdo)\b""")
     private val renameEnglish = Regex("""^rename\s+(?:khata\s+)?(.+?)\s+(?:to|as)\s+(.+)$""")
     private val mergeKhata = Regex("""^(.+?)\s+(?:ka|ki|ke)\s+(?:poora|pura|sara|saara)?\s*khata\s+(.+?)\s+(?:me|mein|main|men|mai|into|in)\s+(?:merge|move|dal|daal|shift|mila|milao|bhej|bhejo)""")
-    private val sum = Regex("""^\s*(\d[\d,]*(?:\.\d+)?)\s*(\+|plus|aur|or|and|-|minus|x|\*|into|guna|/|divided)\s*(?:by\s+)?(\d[\d,]*(?:\.\d+)?)\s*(?:=|kitna|kitne|kitni|hota|hote|hai|\?|$)""")
+    private val sum = Regex("""^\s*(?:(?:what|what's|whats|how\s+much)\s+(?:is\s+)?)?(\d[\d,]*(?:\.\d+)?)\s*(\+|plus|aur|or|and|-|minus|x|\*|into|guna|/|divided)\s*(?:by\s+)?(\d[\d,]*(?:\.\d+)?)\s*(?:=|kitna|kitne|kitni|hota|hote|hai|\?|$)""")
 
     /**
      * A saved khata named in [said]: a party (by its contact name), an income source or stock item (by its first
@@ -595,12 +657,27 @@ object NativeChatEngine {
 
     private fun chat(reply: String) = Fixed("", "chat", reply)
 
+    /** "poore paise", "sara hisab", "baqi": all that was owed. */
+    private val fullWords = setOf("poore", "poora", "pura", "poori", "puri", "sara", "sare", "saara", "saare", "saari", "sab", "full", "baqi", "baki")
+
+    /** What [person]'s account stands at, from the saved entries, and how to save a payment on it. */
+    private fun owing(person: String, entries: List<Entry>, currency: String): String {
+        val owed = entries.filter { it.person.trim().equals(person.trim(), true) }.sumOf { personEffect(it) }
+        val n = String.format(Locale.US, "%,.0f", kotlin.math.abs(owed))
+        return when {
+            owed > 0.5 -> "$person owes you $n $currency. Say how much was paid, like \"${person.substringBefore(' ').lowercase(Locale.ROOT)} se ${n.replace(",", "")} mile\"."
+            owed < -0.5 -> "You owe $person $n $currency. Say how much was paid, like \"${person.substringBefore(' ').lowercase(Locale.ROOT)} ko ${n.replace(",", "")} diye\"."
+            else -> "Nothing is open with $person."
+        }
+    }
+
     private const val NOT_UNDERSTOOD = "Sorry, I didn't get that. Try 'tea 5' or 'food this month'."
 
     /** Small talk, or the not-understood reply marked [Fixed.unsure]. */
     /** A greeting, thanks or bye the app answers itself ("hi", "salam"): no need to ask Groq or search. */
     fun isSmallTalk(text: String, now: Long = System.currentTimeMillis()): Boolean =
-        tokens(text).size <= 4 && text.none(Char::isDigit) && smallTalk(text.lowercase(Locale.ROOT), now) != NOT_UNDERSTOOD
+        tokens(text).let { w -> w.size <= 4 || w.all { it in dayAsk || it in timeAsk || it in howWords || it in howAreYou || it in fineWords || it in nods } } &&
+            text.none(Char::isDigit) && smallTalk(text.lowercase(Locale.ROOT), now) != NOT_UNDERSTOOD
 
     private fun talk(text: String, now: Long): Fixed = smallTalk(text, now).let {
         val reply = it
@@ -627,16 +704,19 @@ object NativeChatEngine {
             has(w, setOf("how")) && has(w, setOf("are", "r")) && has(w, setOf("you", "u")) -> "Good, you?"
             has(w, setOf("good", "fine", "great", "ok", "okay", "theek", "thik", "acha", "accha")) &&
                 has(w, setOf("i", "am", "im", "main", "mein", "hoon", "hun", "bhi")) -> "Great! How can I help?"
-            has(w, setOf("hi", "hello", "hey", "morning", "evening", "salam", "assalam", "assalamualaikum", "aoa")) -> "Hi! How can I help?"
-            has(w, setOf("date", "tareekh", "tarikh", "din", "day")) && has(w, setOf("aaj", "aj", "today", "kya", "kia", "what", "konsa", "kaunsa")) ->
-                java.text.SimpleDateFormat("'Today is' d MMM yyyy, EEEE.", Locale.ENGLISH).format(java.util.Date(now))
-            has(w, setOf("time", "waqt", "baje", "bje")) && has(w, setOf("kya", "kia", "what", "kitne", "kitny")) ->
+            greets(w) -> "Hi! How can I help?"
+            // "kal kaunsa din tha", "aaj kaun sa mahina hai": the day, month or year asked about, nothing else named.
+            w.all { it in dayAsk } && has(w, setOf("kya", "kia", "what", "which", "konsa", "kaunsa", "kaun", "kon", "kis", "aaj", "aj", "today")) &&
+                has(w, setOf("date", "tareekh", "tarikh", "din", "day", "mahina", "mahine", "month", "saal", "year", "san")) -> dayAnswer(w, now)
+            // "time kya hua": the clock; "kitne baje iftar hai" names something else, so it is not.
+            w.all { it in timeAsk } && has(w, setOf("time", "waqt", "baje", "bje")) && has(w, setOf("kya", "kia", "what", "kitne", "kitny")) ->
                 java.text.SimpleDateFormat("h:mm a", Locale.ENGLISH).format(java.util.Date(now))
             // "aur sunao" (what's new?): a greeting, never a request for a report.
             w.size <= 3 && has(w, setOf("sunao", "sunaao", "sunaw", "sunain", "sunaen", "sunaye")) && w.all { it in setOf("aur", "ar", "or", "aor", "sunao", "sunaao", "sunaw", "sunain", "sunaen", "sunaye", "kya", "kia", "bhai", "yar", "yaar", "g", "ji", "jee") } ->
                 "All good! What should I note?"
-            has(w, setOf("hal", "haal", "kaise", "kaisa", "kaisi", "kese", "kesa", "kesi", "kesy", "kaisay", "kaisy", "kasy", "kase", "kasa", "kasi",
-                "kasay", "kesay", "kesey", "kaisey", "kaese", "kaysy", "kse", "ksy")) || (has(w, setOf("kya", "kia")) && has(w, setOf("hal", "haal"))) -> "Good, you?"
+            // "kaise ho", "aap kaise hain", "kya haal hai"; "backup kaise lein", "ye kaise hua" ask how, not how you are.
+            (has(w, howWords) && has(w, setOf("ho", "hain", "hai", "hn", "hen", "hy", "he", "hu", "raha", "rahe", "rahi")) || has(w, setOf("hal", "haal"))) &&
+                w.all { it in howWords || it in howAreYou || it in fineWords || it in nods } -> "Good, you?"
             // The answer to "kaise ho": "good", "fine", "alhamdulillah".
             w.isNotEmpty() && w.size <= 3 && w.all { it in fineWords || it in nods } && w.any { it in fineWords } -> "Great! How can I help?"
             // Only "acha", "ok", "theek hai": a nod, not a search for those words.
@@ -651,8 +731,160 @@ object NativeChatEngine {
 
     private val fineWords = setOf("good", "fine", "alhamdulillah", "alhamdulilah", "shukar", "badhiya", "badiya", "mast", "zabardast", "well")
     private val nods = setOf("acha", "accha", "achha", "ok", "okay", "okk", "theek", "thik", "thek", "hai", "ha", "hmm", "hm", "g", "ji", "jee", "nice", "great", "cool", "sahi", "done")
+    /** "kaise", "kaisa": how. */
+    private val howWords = setOf("kaise", "kaisa", "kaisi", "kese", "kesa", "kesi", "kesy", "kaisay", "kaisy", "kasy", "kase", "kasa", "kasi",
+        "kasay", "kesay", "kesey", "kaisey", "kaese", "kaysy", "kse", "ksy")
+    /** The other words of "aap kaise hain", "bhai sunao kya haal hai, ghar wale kaise hain": asking how someone is. */
+    private val howAreYou = setOf("aap", "ap", "apke", "aapke", "tum", "tu", "tumhare", "bhai", "yar", "yaar", "dost", "jaan", "sir", "janab", "sahab",
+        "sab", "aur", "or", "ar", "sunao", "sunaao", "kya", "kia", "haal", "hal", "chaal", "chal", "raha", "rahe", "rahi", "ho", "hain", "hn", "hen",
+        "hy", "he", "hu", "ghar", "wale", "walay", "family", "bachay", "bache", "bachy", "how", "are", "you", "u", "r", "aaj", "aj")
+    /** The words of a question about the day, month or year ("kal kaunsa din tha", "aaj ki date kya hai"). */
+    private val dayAsk = setOf("aaj", "aj", "today", "kal", "kl", "yesterday", "tomorrow", "parson", "parso", "parsu", "kya", "kia", "what", "which",
+        "konsa", "kaunsa", "kaun", "kon", "kis", "sa", "si", "date", "tareekh", "tarikh", "din", "day", "mahina", "mahine", "month", "saal", "year", "san",
+        "hai", "he", "hy", "tha", "thi", "the", "hoga", "hogi", "ga", "gi", "is", "was", "will", "be", "it", "ka", "ki", "ke", "chal", "raha", "rahi",
+        "bhai", "yar", "yaar", "batao", "btao", "bata", "please", "plz", "current", "this", "ye", "yeh")
+    /** The words of a question about the clock ("time kya hua", "kitne baje hain"). */
+    private val timeAsk = setOf("time", "waqt", "baje", "bje", "kya", "kia", "what", "kitne", "kitny", "hai", "hain", "hua", "hue", "ho", "gaye", "gye",
+        "raha", "rahe", "is", "the", "it", "its", "abhi", "ab", "now", "bata", "batao", "btao", "please", "plz", "yar", "yaar", "bhai", "current", "tell", "me", "s")
 
-    private fun isQuestion(text: String): Boolean {
+    /** "hi", "salam", "hello": a greeting; "itna hi?" or "wohi hi" use "hi" for "only", so only a first "hi" greets. */
+    private fun greets(w: List<String>) = w.firstOrNull() == "hi" ||
+        has(w, setOf("hello", "hey", "morning", "evening", "salam", "assalam", "assalamualaikum", "aoa"))
+
+    /** The day asked about ("kal…tha" yesterday, "kal…hai" tomorrow, "parson" two days off), or the month or year. */
+    private fun dayAnswer(w: List<String>, now: Long): String {
+        fun say(pattern: String, offset: Int = 0) = java.text.SimpleDateFormat(pattern, Locale.ENGLISH)
+            .format(Calendar.getInstance().apply { timeInMillis = now; add(Calendar.DAY_OF_YEAR, offset) }.time)
+        if (has(w, setOf("mahina", "mahine", "month"))) return say("'It is' MMMM yyyy.")
+        if (has(w, setOf("saal", "year", "san")) && !has(w, setOf("date", "tareekh", "tarikh", "din", "day"))) return say("'It is' yyyy.")
+        val far = has(w, setOf("parson", "parso", "parsu"))
+        // "kal" is yesterday with "tha" and tomorrow with "hai"; said with neither, both.
+        val way = when {
+            "yesterday" in w -> -1
+            "tomorrow" in w -> 1
+            !far && !has(w, setOf("kal", "kl")) -> 0
+            has(w, setOf("tha", "thi", "was")) -> -1
+            has(w, setOf("hai", "he", "hy", "hoga", "hogi", "ga", "gi", "will", "is")) -> 1
+            else -> 2
+        }
+        val n = if (far) 2 else 1
+        val before = say("'" + (if (far) "The day before yesterday" else "Yesterday") + " was' d MMM yyyy, EEEE.", -n)
+        val after = say("'" + (if (far) "The day after tomorrow" else "Tomorrow") + " is' d MMM yyyy, EEEE.", n)
+        return when (way) {
+            0 -> say("'Today is' d MMM yyyy, EEEE.")
+            -1 -> before
+            1 -> after
+            else -> "$before $after"
+        }
+    }
+
+    /** Words that ask ("kitna", "dikhao", "kab"); "hisab", "kharcha" or "balance" alone name what is asked about. */
+    private val askWords = setOf("how", "much", "many", "what", "which", "when", "where", "show", "find", "search", "list", "total", "sum", "count",
+        "highest", "largest", "biggest", "kitna", "kitne", "kitni", "kitnay", "kitny", "kul", "dikhao", "dikha", "batao", "btao", "kahan", "kab", "cashbook",
+        "kya", "kia")
+    /** Words of a look-up said without a question word: "aaj ka kharcha", "pichle 3 din ka petrol", "hamid ka balance". */
+    private val lookWords by lazy { setOf("ka", "ki", "ke", "ko", "se", "me", "mein", "main", "men", "mai", "pe", "par", "per", "aur", "and", "or", "of", "for",
+        "on", "in", "the", "my", "mera", "meri", "mere", "apna", "apni", "apne", "sab", "sari", "saari", "sare", "saare", "all", "wala", "wali", "wale",
+        "sirf", "only", "bas", "tak", "tk", "ab", "abhi", "entry", "entries", "record", "records", "transactions", "khata", "khate", "account", "detail",
+        "details", "hisab", "hisaab", "summary", "report", "overview", "balance", "profit", "stock", "udhar", "udhaar", "qarz", "paise", "pese", "rupay",
+        "today", "yesterday", "aaj", "aj", "kal", "last", "pichle", "pichhle", "pichla", "pichli", "previous", "month", "months", "mahina", "mahine",
+        "week", "hafta", "hafte", "haftay", "year", "saal", "din", "dino", "dinon", "day", "days", "time", "overall", "lifetime", "alltime", "monthly",
+        "date", "tareekh", "tarikh", "ago", "pehle", "full", "poora", "pura", "pichlay", "pichly", "from", "to", "till", "between", "reports", "do", "dein",
+        "de", "dijiye") + monthWords + monthNames + thisWords + dayBeforeYesterday }
+    /** Words a question may hold besides those: "hai", "tha", "kiya", "mene", "diye" ("hamid ko kitne diye", "kya khaya"). */
+    private val askedWith by lazy { stop + lent + borrowed + went + refineFiller + setOf("kis", "kisko", "kisne", "kaun", "kon", "konsa", "kaunsa", "kidhar",
+        "ho", "hota", "hoti", "hy", "he", "mene", "maine", "hum", "humne", "ne", "gaya", "gaye", "gayi", "mila", "mile", "mili", "aaya", "aaye", "aayi",
+        "kharida", "kharidi", "dalwaya", "bhara", "piya", "lagi", "kiye", "de", "dijiye", "zara", "mil", "kha") }
+    /** Words for how much more or less: a filter after "se" ("500 se zyada"), else an opinion ("300 ka khana zyada hai"). */
+    private val moreLess = setOf("zyada", "ziada", "zaida", "ziyada", "kam", "kum")
+    /** Words after a number that make it a period or a count of entries ("pichle 3 din", "last 5 entries"), not an amount. */
+    private val periodUnits by lazy { setOf("din", "dino", "dinon", "day", "days", "mahine", "mahina", "month", "months", "hafte", "haftay", "week", "weeks",
+        "saal", "year", "years", "entry", "entries", "records", "transactions") + monthWords }
+
+    /**
+     * Whether every word of [w] is about the saved books: kinds of money, periods, saved names and things, joining words and,
+     * when [asked], the words of a question. "beta school gaya hai", "petrol mehnga ho gaya" and "1000 ka petrol kitne litre
+     * aata hai" say something else, so they are talk, never a look-up. Without a question a number is only a period ("pichle 3 din").
+     */
+    private fun aboutBooks(w: List<String>, asked: Boolean, entries: List<Entry>, contacts: List<String>): Boolean {
+        val names = contacts.flatMap { tokens(it) }.toSet()
+        val saved = entries.flatMap { tokens(it.item + " " + it.note) }.filter { it.length >= 3 }.map(Normalizer::root).toSet()
+        // Spaces don't matter: "easypaisa" is the saved "Easy Paisa".
+        val joined = entries.flatMap { e -> listOf(e.item, e.note).flatMap { tokens(it.replace(" ", "")) } }.toSet()
+        return w.indices.all { i ->
+            val x = w[i]
+            x in lookWords || x in names || x in expense || x in income || categories.values.any { x in it } || (asked && (x in askWords || x in askedWith)) ||
+                (x.length >= 3 && Normalizer.root(x) in saved) || x in joined || (x in moreLess && w.getOrNull(i - 1) in setOf("se", "than", "sab")) ||
+                (x.toDoubleOrNull() != null && (asked || w.getOrNull(i + 1) in periodUnits || w.getOrNull(i - 1) in setOf("last", "pichle", "pichhle", "top") + monthWords))
+        }
+    }
+
+    /** [said] spelt like [name]: a letter or two off, its start, or without vowels; not only alike in sound ("aslam", "salim"). */
+    private fun spelt(said: String, name: String) = said.length >= 3 && (name.startsWith(said) || Understand.shortFor(said, name) ||
+        Normalizer.similarity(said, name) >= 0.88 && Normalizer.distance(said, name) <= (if (name.length <= 4) 1 else 2))
+
+    /** Whether [w] names a saved person or a saved entry's thing ("hamid", "petrol"). */
+    private fun savedWord(w: String, entries: List<Entry>, contacts: List<String>): Boolean = w.length >= 3 &&
+        (contacts.any { c -> tokens(c).any { it == w } } || entries.any { e -> tokens(e.item + " " + e.note + " " + e.person).any { it.length >= 3 && Normalizer.root(it) == Normalizer.root(w) } })
+
+    /** The groups of people accounts in Party, by the words people use for them ("customer khate mein daal do"). */
+    private val accountGroups = mapOf("customer" to "Customers", "customers" to "Customers", "grahak" to "Customers", "supplier" to "Suppliers",
+        "suppliers" to "Suppliers", "dealer" to "Suppliers", "vendor" to "Suppliers", "staff" to "Staff", "worker" to "Staff", "workers" to "Staff",
+        "mazdoor" to "Staff", "employee" to "Staff", "karigar" to "Staff")
+    /** Verbs that say which way money went, besides giving and taking ("mile", "wapis", "becha"). */
+    private val moved = setOf("mile", "mila", "mili", "wapis", "wapas", "received", "paid", "bheje", "bheja", "bheji", "aaye", "aaya", "aayi", "becha",
+        "bechi", "beche", "kharida", "kharidi", "sold", "bought")
+    /** Words that point at a saved entry: "petrol wali entry", "last entry". */
+    private val entryPointers = setOf("entry", "entries", "entri", "record", "wali", "wala", "wale", "walay", "waly", "last", "pichli", "pichhli", "akhri", "aakhri", "previous")
+    /** Words that ask for a change; "sahi" and "theek" only with "kar" ("sahi kar do", not "100% sahi hai"). */
+    private val changeWords = setOf("change", "badal", "badlo", "update", "correct", "galat", "ghalat", "fix", "edit", "instead", "jagah", "bajaye",
+        "category", "catagory", "katagri")
+    /** Verbs after "nahi" ("hamid nahi aaya", "internet nahi chal raha", "samajh nahi aata"): talk, not "A nahi B" for a wrong word. */
+    private val nahiVerbs = setOf("aa", "aata", "aati", "aate", "aya", "ayi", "aye", "aai", "chal", "chala", "chali", "chale", "raha", "rahi", "rahe",
+        "pata", "samajh", "samjha", "samjhi", "sakta", "sakti", "sakte", "utha", "uthaya", "uthai", "mil", "lagta", "lagti")
+    /** The words that say what a saved entry was, besides its names and things: "petrol kal ka tha", "hamza nahi nadir ko diye the". */
+    private val wasWords = setOf("tha", "thi", "the", "thay", "hai", "hain", "ye", "yeh", "diye", "diya", "di", "liye", "liya", "li", "mile", "mila",
+        "nahi", "nahin", "nhi", "ni", "not", "balke", "balki", "dal", "daal", "dalo", "daalo", "rakho", "kar", "karo", "kardo", "do")
+
+    /**
+     * Whether [words] are about changing a saved entry: they point at one or ask for a change, or say what it was ("petrol kal ka
+     * tha", "cheeni nahi chawal the") naming only saved things. "kal hamid ki shaadi hai", "hamid aaj kaam pe nahi aaya" and
+     * "kuch samajh nahi aa raha" are talk.
+     */
+    private fun aboutSaved(words: List<String>, lower: String, entries: List<Entry>, contacts: List<String>): Boolean {
+        if (has(words, entryPointers + changeWords) || words.indices.any { i ->
+                words[i] in setOf("theek", "thik", "sahi") && words.getOrNull(i + 1) in setOf("kar", "kr", "karo", "kro", "kardo", "krdo", "karein", "karen") })
+            return true
+        // "A nahi B": B is the right value, a number ("50 nahi 40") or a word ("cheeni nahi chawal"), never a verb.
+        val right = Regex("""(\p{L}+|\d+(?:\.\d+)?)\s+(?:nahi|nahin|nhi|ni|not)\s+(?:balke\s+|balki\s+|bulke\s+)?(\p{L}+|\d+(?:\.\d+)?)""").find(lower)?.groupValues?.get(2)
+        if (right?.toDoubleOrNull() != null) return true
+        if (right != null && (right in nahiVerbs || right in askedWith)) return false
+        val rest = words.filter { it != right && it !in wasWords && it.toDoubleOrNull() == null }
+        return rest.isNotEmpty() && aboutBooks(rest, false, entries, contacts) && rest.any { it !in lookWords }
+    }
+
+    /**
+     * How to do it, for a question about deleting or clearing ("entry kaise delete karte hain", "kya chat clear ho sakti hai",
+     * "delete wala button kahan hai") or for clearing the chat, which only its menu does; null for anything else. "Can you" with
+     * the entries named ("kya aaj ki entries delete kar sakte ho") asks for the deed.
+     */
+    private fun howTo(words: List<String>, text: String, contacts: List<String>, now: Long): String? {
+        val how = has(words, setOf("kaise", "kese", "kaisay", "kesay", "kaisy", "kasy", "kase", "how", "kahan", "kidhar", "where", "button", "option",
+            "tarika", "tareeqa", "tareeka"))
+        val can = has(words, setOf("sakte", "sakta", "sakti", "sakty", "skte", "skta", "can", "could"))
+        val delete = has(words, setOf("delete", "delet", "dlete", "del", "dlt", "remove", "hatao", "hata", "mitao", "mita"))
+        val clear = has(words, setOf("clear", "wipe")) || "chat" in words
+        val chatGone = "chat" in words && (delete || has(words, setOf("clear", "wipe", "saaf", "khatam")))
+        if (!chatGone && (!how && !can || !clear && !delete)) return null
+        if (!how && !chatGone) {
+            val f = buildFilter(text, contacts, now, false)
+            if (f.from != null || f.persons.isNotEmpty() || f.cats.isNotEmpty() || f.types.isNotEmpty() || f.min != null || f.last > 0) return null
+        }
+        return if (clear && !has(words, setOf("entry", "entries", "record", "records"))) "To clear the chat, tap ⋮ at the top of Chat, then Clear chat."
+        else "To delete an entry, long-press it, then tap Delete."
+    }
+
+    private fun isQuestion(text: String, entries: List<Entry>, contacts: List<String>): Boolean {
         val w = tokens(text)
         val periods = setOf("today", "yesterday", "aaj", "kal", "this", "last", "month", "week", "year", "mahine", "saal",
             "all", "time", "overall", "lifetime", "ever", "alltime", "yearly", "annual", "annually",
@@ -660,12 +892,17 @@ object NativeChatEngine {
             "aug", "august", "sep", "sept", "september", "oct", "october", "nov", "november", "dec", "december")
         val categoryMentioned = w.any { token -> categories.values.any { token in it } }
         val broadTypeMentioned = has(w, expense + income)
+        val lastFew = Regex("""\b(last|latest|recent)\s+\d+\s+(entry|entries|record|records|transaction|transactions)\b""").containsMatchIn(text)
+        val howMuch = has(w, setOf("kitna", "kitne", "kitni", "kitnay", "kitny"))
+        // No question word: "petrol", "aaj ka kharcha", "hamid ka balance" said with nothing else, never a sentence with its own verb.
+        if (!has(w, askWords)) return aboutBooks(w, false, entries, contacts) && (categoryMentioned || broadTypeMentioned || lastFew ||
+            has(w, setOf("balance", "profit", "stock", "udhar", "udhaar", "hisab", "hisaab", "summary", "report", "overview")))
+        if (!aboutBooks(w, true, entries, contacts)) return false
         // "petrol", "food": that ledger; but "petrol 60" (a bare amount) is a new entry, never a lookup.
         val simpleLedgerLookup = (categoryMentioned || broadTypeMentioned) && text.none(Char::isDigit) &&
             !has(w, setOf("how", "much", "many", "kitna", "kitne", "kitni", "total", "sum", "count")) &&
             !has(w, setOf("today", "yesterday", "aaj", "aj", "kal", "this", "last", "month", "week", "year",
                 "mahina", "mahine", "saal", "time", "overall", "lifetime", "ever", "alltime"))
-        val howMuch = has(w, setOf("kitna", "kitne", "kitni", "kitnay", "kitny"))
         return text.endsWith("?") || has(w, setOf("report", "summary", "overview")) ||
             (howMuch && has(w, periods + dayBeforeYesterday + "aj")) ||
             // "other me kitni entry hain", "food kitna": a count or sum over a category or kind, all time.
