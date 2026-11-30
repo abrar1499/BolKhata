@@ -74,7 +74,8 @@ object Spell {
     /** A list of number words: "dedh", "sau", "lakh". */
     private fun numberList(list: String) = list.startsWith("NumberWords.") || "multipliers" in list || "halves" in list
 
-    private val byBones: Map<String, List<String>> by lazy { known.keys.groupBy(::bones) }
+    /** Known words by [bones]: the words a misspelt one may become; never an [everyday] word, also when a reader lists it ("chutti" is no "chahti"). */
+    private val byBones: Map<String, List<String>> by lazy { known.keys.filter { it !in everyday }.groupBy(::bones) }
 
     /** A word's consonants in order, written one way: q as k, ph as f, w as v, a doubled letter once; y counts as a vowel. */
     internal fun bones(word: String): String {

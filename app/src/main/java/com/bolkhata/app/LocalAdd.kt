@@ -386,9 +386,11 @@ object LocalAdd : LocalAgent.Reader {
         newBySurname(w, i, c)?.let { return it }
         saved(w, i, c)?.let { return it }
         if (!namePlace(w, i) || x.length < 3 || !isContent(x)) return null
-        // A word where a name must be: a thing ("dhobi ko", "naai ko"), a saved name misheard ("motion" for Mohsin), or a new person.
-        if (isThing(x, c)) return null
+        // A word where a name must be: someone paid for a service or family ("naai ko", "ammi ko"), a saved name misheard
+        // ("motion" for Mohsin, though "lotion" is near), another thing, or a new person.
+        if (x in roleWords || x in familyWords) return null
         misheard(x, c)?.let { return Mention(it, i, i + 1, wayAfter(w, i + 1) ?: wayBefore(w, i)) }
+        if (isThing(x, c)) return null
         val two = i > 0 && w[i - 1] !in stop && num(w[i - 1]) == null && Understand.isCommonName(w[i - 1]) && !isThing(w[i - 1], c)
         val from = if (two) i - 1 else i
         // "sent 500 to rizwan ahmed", "from tariq traders at 1200 each": a word after the new name, before no other, is its last name.

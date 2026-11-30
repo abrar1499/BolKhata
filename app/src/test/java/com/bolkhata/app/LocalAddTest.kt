@@ -345,6 +345,8 @@ class LocalAddTest {
 
     @Test fun aServiceIsPaidNotLent() {
         saves("naai ko 300 diye") { has(Type.KHARCHA, amount = 300.0, cat = Cat.PERSONAL) }
+        // A saved name misheard stays that person, though a thing's name is near ("motion": Mohsin, not lotion).
+        saves("motion ko 2000 udhaar diye") { has(Type.DIYA, "Mohsin Javed", 2_000.0) }
         saves("makan malik ko 20000 kiraya diya") { has(Type.KHARCHA, amount = 20_000.0, cat = Cat.RENT) && added[0].note == "Malik" }
         assertNull(Books().say("khana kha liya")?.text?.takeIf { it.contains("Salim") })
     }
