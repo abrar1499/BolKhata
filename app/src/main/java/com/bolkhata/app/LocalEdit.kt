@@ -18,7 +18,7 @@ object LocalEdit : LocalAgent.Reader {
     override fun read(s: LocalAgent.Said): LocalAgent.Reply? {
         val m = Msg(s, s.raw, s.roman)
         if (m.w.isEmpty()) return null
-        return pending(m) ?: answer(m) ?: restore(m) ?: account(m) ?: rename(m) ?: merge(m) ?: delete(m) ?: correct(m) ?: change(m)
+        return pending(m) ?: answer(m) ?: restore(m) ?: undoChange(m) ?: settle(m) ?: account(m) ?: rename(m) ?: merge(m) ?: delete(m) ?: correct(m) ?: change(m) ?: remark(m)
     }
 
     // ---------- the message ----------
@@ -54,7 +54,7 @@ object LocalEdit : LocalAgent.Reader {
     private fun answer(m: Msg): LocalAgent.Reply? {
         LocalAgent.picked(m.s)?.let { text ->
             val n = again(m, text, recentlySaved(m))
-            return rename(n) ?: account(n) ?: merge(n) ?: delete(n) ?: correct(n) ?: change(n)
+            return settle(n) ?: rename(n) ?: account(n) ?: merge(n) ?: delete(n) ?: correct(n) ?: change(n)
         }
         val shown = m.s.lastShown.trim()
         val deleting = PENDING.containsMatchIn(shown)
@@ -66,7 +66,7 @@ object LocalEdit : LocalAgent.Reader {
         if (deleting && no(m)) return LocalAgent.Reply("Okay, nothing was deleted.")
         if (deleting && yes(m)) return delete(again(m, request), sure = true)
         if (m.w.size > 6 || m.asking) return null
-        if (deleting) return delete(again(m, request + " " + m.s.raw))
+        if (deleting) return delete(again(m, request + " " + m.s.raw), narrowing = again(m, request))
         // "Which one: Hamid Akram 500 or Zubair Latif 300?": the one named, then the earlier message on it alone.
         val options = shown.removePrefix("Which one: ").removeSuffix("?").split(Regex(""",\s+|\s+or\s+""")).map { it.trim() }
         val pick = pickOption(m, options) ?: return null
@@ -113,10 +113,15 @@ object LocalEdit : LocalAgent.Reader {
     private fun no(m: Msg) = m.w.any { it in noWords || it in stopWords } && m.w.all { it in noWords || it in stopWords || it in politeWords || it in doWords || it in yesWords }
 
     private val stopWords = setOf("mat", "rehne", "rehnay", "cancel", "ruko", "ruk", "stop", "chhodo", "chodo", "leave", "wait")
+    /** "galti se delete ho gaya": a delete that was not meant. */
+    private val slipWords = setOf("galti", "ghalti", "galati", "ghalati", "mistake", "mistakenly", "accidentally", "accident")
 
     // ---------- restore ----------
 
-    /** "wapas le aao", "restore", "undo" after a delete: the entries just deleted come back from Trash. */
+    /**
+     * "wapas le aao", "restore", "undo", "galti se delete ho gaya" after a delete: the entries just deleted come back from
+     * Trash; "chai wali wapas lao" the one named, "dono" / "sab" every one deleted in this chat.
+     */
     private fun restore(m: Msg): LocalAgent.Reply? {
         val w = m.w
         val deletedLast = lastDeleted(m) != null
@@ -124,7 +129,8 @@ object LocalEdit : LocalAgent.Reader {
             m.has(restoreWords) || ("back" in w && w.any { it in setOf("bring", "get", "put") }) ||
             ("trash" in w && w.any { it in bringWords || it in setOf("nikalo", "nikal", "nikaldo") })
         val undo = w.any { Normalizer.root(it) == "undo" } && (deletedLast || w.any(::isDelete)) && w.size <= 4
-        if (!(back || undo) || m.asking) return null
+        val slip = deletedLast && w.any(::isDelete) && m.has(slipWords)
+        if (!(back || undo || slip) || m.asking) return null
         // "paise wapas lao" is money to get back, not Trash.
         val trash = deletedLast || w.any { isDelete(it) || it in entryWords || it in pronouns || it in restoreWords || it == "trash" }
         val money = w.indices.any { i -> m.num(i) != null && w.getOrNull(i + 1) !in entryWords } || m.has(moneyWords)
@@ -133,10 +139,18 @@ object LocalEdit : LocalAgent.Reader {
         if (who.isNotEmpty() && !m.has(entryWords)) return null
         val bin = m.s.host.trashed()
         val input = JSONObject()
-        if (who.isNotEmpty()) input.put("ids", JSONArray(bin.filter { e -> who.any { it.equals(e.person.trim(), true) } }.map { it.id }))
-        else {
-            val n = w.indices.firstNotNullOfOrNull { i -> m.num(i)?.takeIf { w.getOrNull(i + 1) in entryWords } }?.toInt()
-            input.put("last", n ?: lastDeleted(m) ?: 1)
+        val words = describe(m).words
+        // Trash is newest first: what this chat deleted comes before anything older of the same name.
+        val named = narrowWords(bin, words).let { l -> l.filter { it in bin.take(deletedHere(m)) }.ifEmpty { l.take(1) } }
+        when {
+            who.isNotEmpty() -> input.put("ids", JSONArray(bin.filter { e -> who.any { it.equals(e.person.trim(), true) } }.map { it.id }))
+            named.isNotEmpty() -> input.put("ids", JSONArray(named.map { it.id }))
+            words.any { Parser.guessCategory(it) != null || it in m.thingWords } -> return LocalAgent.Reply("Nothing like that is in Trash.")
+            else -> {
+                val n = w.indices.firstNotNullOfOrNull { i -> m.num(i)?.takeIf { w.getOrNull(i + 1) in entryWords } }?.toInt()
+                    ?: 2.takeIf { m.has(bothWords) } ?: deletedHere(m).takeIf { m.has(allWords) && it > 0 }
+                input.put("last", n ?: lastDeleted(m) ?: if (m.has(allWords)) bin.size else 1)
+            }
         }
         val out = m.s.use("restore_entries", input)
         val back2 = out.optJSONArray("entries")
@@ -148,10 +162,75 @@ object LocalEdit : LocalAgent.Reader {
     }
 
     /** How many entries the app's last answer moved to Trash, when it did. */
-    private fun lastDeleted(m: Msg): Int? {
-        val line = m.s.recent.lines().lastOrNull { it.startsWith("App: ") }?.removePrefix("App: ") ?: m.s.lastShown
-        if (!line.contains("to Trash") || line.trim().endsWith("?")) return null
-        return Regex("""Moved (\d+) entries""").find(line)?.groupValues?.get(1)?.toInt() ?: 1
+    private fun lastDeleted(m: Msg): Int? = trashedBy(m.s.recent.lines().lastOrNull { it.startsWith("App: ") }?.removePrefix("App: ") ?: m.s.lastShown)
+
+    /** How many entries the app's answers in this chat moved to Trash. */
+    private fun deletedHere(m: Msg): Int = m.s.recent.lines().filter { it.startsWith("App: ") }.sumOf { trashedBy(it.removePrefix("App: ")) ?: 0 }
+
+    /** How many entries [line], an answer of the app, moved to Trash ("Moved to Trash: Tea 5.", "Deleted 2 entries."); null when none. */
+    private fun trashedBy(line: String): Int? {
+        if (line.trim().endsWith("?")) return null
+        Regex("""(?:Moved|Deleted) (\d+) entries""").find(line)?.let { return it.groupValues[1].toInt() }
+        return if (line.contains("to Trash") || line.trim().startsWith("Deleted.")) 1 else null
+    }
+
+    /** "undo", "pehle jaisa kar do" right after a change of amount or a person's new name: the old one comes back. */
+    private fun undoChange(m: Msg): LocalAgent.Reply? {
+        val w = m.w
+        val asked = (w.size <= 4 && w.any { Normalizer.root(it) == "undo" || it == "revert" }) ||
+            w.indices.any { i -> w[i] in setOf("pehle", "pehla") && w.getOrNull(i + 1) in setOf("jaisa", "jaisi", "jesa", "jesi", "jaise", "wala", "wali") }
+        if (!asked || m.asking) return null
+        val line = m.s.recent.lines().lastOrNull { it.startsWith("App: ") }?.removePrefix("App: ")?.trim() ?: return null
+        CHANGED.matchEntire(line)?.destructured?.let { (name, from, to) ->
+            val old = from.replace(",", "").toDouble()
+            val e = m.all.singleOrNull { it.person.ifBlank { it.item }.equals(name, true) && near(it.amount, to.replace(",", "").toDouble()) && !counted(it) } ?: return null
+            val r = m.s.use("update_entries", JSONObject().put("ids", JSONArray(listOf(e.id))).put("set", JSONObject().put("amount", old)))
+            return LocalAgent.Reply(if (r.has("error")) "That could not be changed back." else "Changed $name back to ${amountText(old)}.")
+        }
+        RENAMED.matchEntire(line)?.destructured?.let { (old, new) ->
+            if (m.names.none { it.equals(new, true) } || m.names.any { it.equals(old, true) }) return null
+            val r = m.s.use("rename_person", JSONObject().put("from", new).put("to", old))
+            return LocalAgent.Reply(if (r.has("error")) "That could not be changed back." else "$new is $old again.")
+        }
+        return null
+    }
+
+    // ---------- settling up ----------
+
+    /**
+     * "hamid ka hisab clear kar do", "nargis ka hisab barabar ho gaya", "hamid ka advance kaat lo": an account settled, never
+     * deleted. Its balance is told and the payment asked for; with an amount said, the payment is a new entry (left to [LocalAdd]).
+     */
+    private fun settle(m: Msg): LocalAgent.Reply? {
+        val w = m.w
+        val deduct = m.has(setOf("kaat", "kato", "kaato", "katdo", "kaatdo")) && m.has(setOf("advance", "udhaar", "udhar", "qarz", "karz", "loan"))
+        if (!(deduct || (m.has(settleWords) && m.has(hisabWords))) || m.has(entryWords) || w.any { isDelete(it) && it !in softDelete }) return null
+        m.people.firstOrNull { it.choices.isNotEmpty() }?.let { return which(it) }
+        if (numbersSaid(m).isNotEmpty()) return null
+        // The person said, or the one whose account was just looked at.
+        val looked = runCatching { JSONObject(m.s.previous).optJSONArray("persons") }.getOrNull()?.takeIf { it.length() == 1 }?.optString(0)
+        val name = m.people.map { it.name }.distinct().singleOrNull() ?: looked?.takeIf { m.people.isEmpty() }
+            ?: return if (m.people.isEmpty() && w.none { it in doneWords }) LocalAgent.Reply("Whose account should be settled? Say the name with it.") else null
+        val rows = m.s.use("balances", JSONObject()).optJSONArray("people")
+        val row = rows?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.optString("name").equals(name, true) } }
+            ?: return LocalAgent.Reply("$name's account is settled: nothing is due.")
+        val amount = amountText(row.optDouble("amount"))
+        val cur = m.s.host.currency.let { if (it.isBlank()) "" else " $it" }
+        val first = name.split(' ').first()
+        val owes = row.optString("means") == "owes the owner"
+        val due = if (owes) "$name owes you $amount$cur." else "You owe $name $amount$cur."
+        if (deduct) return LocalAgent.Reply("The balance counts the advance already. $due")
+        // "kya hamid ka hisab clear hai": the balance is the answer.
+        if (m.asking) return LocalAgent.Reply("Not settled yet. $due")
+        return LocalAgent.Reply("$due " + if (owes) "Was it paid? To save it, say \"$first se $amount mile\"." else "Did you pay it? To save it, say \"$first ko $amount diye\".")
+    }
+
+    /** "sab clear hai", "bus nikal gayi", "hisab barabar ho gaya dosti mein": a delete or settle word in a remark is talk, nothing changes. */
+    private fun remark(m: Msg): LocalAgent.Reply? {
+        val w = m.w
+        if (m.asking || w.any { it[0].isDigit() } || w.indices.none { i -> (isDelete(w[i]) || w[i] in settleWords) && w.getOrNull(i + 1) in doneWords }) return null
+        return LocalAgent.Reply(if (m.has(slipWords) && w.any { isDelete(it) && it !in softDelete })
+            "To bring it back, say \"trash se wapas lao\", or open Trash from the side menu." else "Okay 👍")
     }
 
     // ---------- accounts ----------
@@ -258,7 +337,9 @@ object LocalEdit : LocalAgent.Reader {
         val rn = w.indexOfFirst { it == "rename" }
         val ko = w.indexOf("ko")
         val (x, y) = when {
-            naam > 0 && w[naam - 1] in setOf("ka", "ki", "ke", "kaa", "s") -> w.subList(0, naam - 1) to w.subList(naam + 1, w.size)
+            // "hamid ka naam hamid ali kar do"; "hamid ka naam acha hai" only talks about it.
+            naam > 0 && w[naam - 1] in setOf("ka", "ki", "ke", "kaa", "s") && w.drop(naam + 1).any { it in doWords || it in renameVerbs } ->
+                w.subList(0, naam - 1) to w.subList(naam + 1, w.size)
             rn >= 0 -> {
                 val to = w.indexOfFirst { it == "to" || it == "as" }
                 if (to <= rn) return null
@@ -281,8 +362,10 @@ object LocalEdit : LocalAgent.Reader {
         }
         val from = x.filter { it !in pronouns && it !in setOf("change", "the", "of", "mere", "meri", "mera") }
         val filler = doWords + setOf("badalke", "ke", "karke", "kr", "se", "ko", "hai", "rakhna", "please", "plz", "the", "now", "do", "de", "dein", "den", "dena", "dijiye", "na")
-        val to = y.dropWhile { it in filler }.dropLastWhile { it in filler }
+        val to = y.dropWhile { it in filler || it == "to" || it == "as" }.dropLastWhile { it in filler }
         if (from.isEmpty() || to.isEmpty() || to.any { it[0].isDigit() }) return null
+        // "naam pura likho", "naam sahi kar do": no new name said.
+        val noName = to.any { it in notNewName || it in isWords || it in noWords || it in pastWords } || to.none { nameLike(it, m, savedToo = true) }
         val fromText = from.joinToString(" ")
         val person = m.names.firstOrNull { it.equals(fromText, true) }
             ?: Msg(m.s, fromText, fromText).people.let { p ->
@@ -293,6 +376,7 @@ object LocalEdit : LocalAgent.Reader {
         val kept = person?.lowercase(Locale.ROOT)?.split(' ').orEmpty()
         val newName = title(to.joinToString(" ") { t -> kept.firstOrNull { it != t && Understand.closeName(t, it) } ?: t })
             .let { t -> m.names.firstOrNull { it.equals(t, true) } ?: t }
+        if (noName) return if (person != null) LocalAgent.Reply("What should $person's new name be?") else null
         if (person != null) {
             if (person.equals(newName, false)) return LocalAgent.Reply("It is already $newName.")
             val r = m.s.use("rename_person", JSONObject().put("from", person).put("to", newName))
@@ -386,6 +470,7 @@ object LocalEdit : LocalAgent.Reader {
             "${n + 1}. " + dayMonth.format(Date(e.date)) + " · " + e.item.ifBlank { e.category.label } + (if (e.person.isBlank()) "" else " · " + e.person) +
                 " · " + fmt(e.amount) + (if (e.note.isBlank() || e.note.equals(e.item, true)) "" else " · " + e.note)
         }
+        if (list.size == 1) return LocalAgent.Reply("1 entry like that:\n" + rows[0] + "\nDelete it? Say 1, or no.")
         return LocalAgent.Reply("${list.size} entries like that:\n" + rows.joinToString("\n") + "\nWhich one? Say 1, 2… or all.")
     }
 
@@ -396,21 +481,27 @@ object LocalEdit : LocalAgent.Reader {
         val ids = prev.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
         val list = ids.mapNotNull { id -> m.all.firstOrNull { it.id == id } }
         if (list.isEmpty() || m.w.size > 6) return null
-        val w = m.w
-        if (w.any { it in setOf("nahi", "nai", "na", "no", "cancel", "rehne", "chhodo", "chodo") } && w.none { it.any(Char::isDigit) })
+        // "pehli nahi dusri": what follows the no is the answer; a no alone cancels.
+        val no = m.w.indexOfLast { it in setOf("nahi", "nai", "na", "no", "cancel", "rehne", "chhodo", "chodo") }
+        val w = if (no >= 0) m.w.drop(no + 1) else m.w
+        if (no >= 0 && w.none { it.any(Char::isDigit) || it in pendingOrdinals || it in monthNames })
             return LocalAgent.Reply("Okay, nothing deleted.")
-        val every = w.any { it in setOf("all", "sab", "sari", "saari", "dono", "both", "teeno", "haan", "han", "ha", "yes", "ji") }
+        // Only all / sab / dono mean every one; a bare yes picks none of several.
+        val every = w.any { it in setOf("all", "sab", "sari", "saari", "dono", "both", "teeno") } || (list.size == 1 && w.any { it in yesWords })
+        if (!every && w.isNotEmpty() && w.all { it in yesWords || it in doWords || it in politeWords }) return askWhich(m, list)
+        val month = w.firstNotNullOfOrNull { monthOf[it] }
         val chosen: List<Entry> = when {
             every -> list
             w.any { it in setOf("akhri", "aakhri", "last") } -> listOf(list.last())
             else -> {
-                val ord = w.firstNotNullOfOrNull { mapOf("pehli" to 0, "pehla" to 0, "pehle" to 0, "first" to 0, "dusri" to 1, "doosri" to 1, "dusra" to 1, "second" to 1,
-                    "teesri" to 2, "tisri" to 2, "third" to 2)[it] }
+                val ord = w.firstNotNullOfOrNull { pendingOrdinals[it] }
                 val (day, _) = runCatching { Parser.extractDate(w.joinToString(" "), m.s.now) }.getOrDefault(null to "")
                 val n = w.firstNotNullOfOrNull { it.toDoubleOrNull() }
                 when {
                     ord != null -> listOfNotNull(list.getOrNull(ord))
                     day != null -> list.filter { dayOf(it.date) == dayOf(day) }
+                    // "october wali": the one of that month.
+                    month != null -> list.filter { Calendar.getInstance().apply { timeInMillis = it.date }.get(Calendar.MONTH) == month }
                     n != null && list.any { it.amount == n } -> list.filter { it.amount == n }
                     n != null && n == Math.floor(n) && n.toInt() in 1..list.size && w.size <= 2 -> listOf(list[n.toInt() - 1])
                     // "15 wali": the day of the month.
@@ -434,17 +525,36 @@ object LocalEdit : LocalAgent.Reader {
      * "ye delete kar do", "akhri entry hata do", "pichle 10 minute ki sari entries delete kar do", "hamid ko jo 50000
      * advance diya tha wo delete kar do". Most of the books, or several when one was meant, is asked about first.
      */
-    private fun delete(m: Msg, sure: Boolean = false): LocalAgent.Reply? {
+    private fun delete(m: Msg, sure: Boolean = false, narrowing: Msg? = null): LocalAgent.Reply? {
         val w = m.w
         val undo = w.size <= 3 && w.any { Normalizer.root(it) == "undo" } && m.just.isNotEmpty()
-        if (!(w.any(::isDelete) || undo) || m.asking) return null
+        if (!(deleteSaid(m) || undo)) return null
+        val d = describe(m)
+        // "entry kaise delete karte hain", "delete wala button kahan hai": how, not which.
+        if (m.asking) return if (d.persons.isEmpty() && d.amount == null && d.from == null)
+            LocalAgent.Reply("Tell me which entry to delete (\"chai 50 wali delete karo\"), or long-press it in a list and tap Delete.") else null
         if (m.has(khataWords) && m.people.isEmpty() && bookSaid(m) == null && !m.has(entryWords) && !m.has(allWords))
             return LocalAgent.Reply("To remove an account, long-press it in its list, then Delete.")
+        // The same delete said again right after it was done ("last entry delete kar do" twice): never one more.
+        val before = m.s.recent.lines().lastOrNull { it.startsWith("Person: ") }?.removePrefix("Person: ")?.trim()
+        if (!sure && narrowing == null && lastDeleted(m) != null && before.equals(m.s.raw.trim(), true)) return LocalAgent.Reply("Already done: that is in Trash.")
         m.people.firstOrNull { it.choices.isNotEmpty() }?.let { return which(it) }
         val wantAll = sure || m.has(allWords) || m.has(manyEntries)
-        val picked: List<Entry> = pickFor(m, wantAll) ?: return LocalAgent.Reply("Which entry should I delete?")
+        // "dono" means two: with no two in view it is asked, never the whole book.
+        val two = twoSaid(m)
+        val picked: List<Entry> = pickFor(m, wantAll) ?: return LocalAgent.Reply(if (two) "Which two entries should I delete?" else "Which entry should I delete?")
         if (picked.isEmpty()) return LocalAgent.Reply("I could not find that entry.")
+        if (two && picked.size != 2 && !sure) return if (picked.size > 2) askWhich(m, picked) else LocalAgent.Reply("Which two entries should I delete?")
         if (picked.size > 1 && !wantAll && !picked.all { it.id in m.s.justSaved }) return askWhich(m, picked)
+        // A detail added to a waiting delete ("hamid" after "Delete all 16 entries?"): the fewer it picks are listed, never deleted at once.
+        if (narrowing != null && picked.size < (pickFor(narrowing, true)?.size ?: 0)) return askWhich(m, picked)
+        // "saare kharche delete kar do": a whole kind waits on the Delete / Cancel popup.
+        val kinds = kindsSaid(m)
+        if (!sure && kinds.isNotEmpty() && !d.any) {
+            val what = picked.size.toString() + " " + kinds.joinToString(" and ") + if (picked.size == 1) " entry?" else " entries?"
+            m.s.askTrash("Delete $what", picked.map { it.id }.toSet())
+            return LocalAgent.Reply((if (picked.size == 1) "Delete the " else "Delete all ") + what + " Tap Delete, or say yes.")
+        }
         val input = JSONObject().put("ids", JSONArray(picked.map { it.id }))
         if (sure) input.put("confirmed", true)
         val r = m.s.use("delete_entries", input)
@@ -482,9 +592,35 @@ object LocalEdit : LocalAgent.Reader {
         }
         // "dono delete kar do" after two were saved: those two, not the whole book.
         if (m.just.isNotEmpty() && (pointing || !wantAll || w.size <= 3 || (m.just.size == 2 && m.has(bothWords)))) return m.just
-        if ((pointing || wantAll) && m.s.previous.isNotBlank() && m.s.previous != "{}") return runCatching { found(m, JSONObject(m.s.previous)) }.getOrNull()
-        if (wantAll) return found(m, JSONObject())
+        // "saare kharche delete kar do": that kind only, never the whole book.
+        val kinds = kindsSaid(m)
+        fun ofKind(l: List<Entry>) = if (kinds.isEmpty()) l else l.filter { e -> kinds.any { typeOf[it] == e.type } }
+        if ((pointing || wantAll) && m.s.previous.isNotBlank() && m.s.previous != "{}")
+            runCatching { found(m, JSONObject(m.s.previous)) }.getOrNull().let { l -> if (l == null || kinds.isEmpty() || ofKind(l).isNotEmpty()) return l?.let(::ofKind) }
+        if (wantAll && kinds.isNotEmpty()) return ofKind(m.all)
+        // "petrol 60 … shukriya … ye delete kar do": "ye" is the last thing saved, also with talk in between.
+        if (pointing && !wantAll) m.all.filter { it.createdAt >= m.s.now - 10 * 60_000L }.let { l ->
+            l.maxOfOrNull { it.createdAt }?.let { t -> return l.filter { t - it.createdAt < 5_000L } }
+        }
+        if (wantAll && !twoSaid(m)) return found(m, JSONObject())
         return null
+    }
+
+    /** "dono" / "both" and no other all-word: two entries, never every one. */
+    private fun twoSaid(m: Msg) = m.has(bothWords) && m.w.none { it in allWords && it !in bothWords }
+
+    /** Kinds of entry named by their noun ("saare kharche", "sari income", "all sales"), for a delete of that kind only. */
+    private fun kindsSaid(m: Msg): List<String> = listOfNotNull("expense".takeIf { m.has(expenseWords) }, "income".takeIf { m.has(incomeWords) },
+        "sale".takeIf { m.has(setOf("sale", "sales")) }, "work".takeIf { m.has(setOf("kaam", "work")) })
+
+    /**
+     * A delete is asked for: a delete word that is not done already ("delete ho gaya"). "clear", "saaf", "kaat", "nikal",
+     * "cancel" delete only entries named ("ye entry clear kar do"): "hisab clear" settles, "advance kaat lo" deducts, "sab clear hai" talks.
+     */
+    private fun deleteSaid(m: Msg): Boolean {
+        val w = m.w
+        val soft = (m.has(entryWords) || (m.has(pronouns) && m.just.isNotEmpty()) || (m.has(allWords) && m.has(doWords))) && !m.has(hisabWords)
+        return w.indices.any { i -> isDelete(w[i]) && w.getOrNull(i + 1) !in doneWords && (w[i] !in softDelete || soft) }
     }
 
     /** "pichle 10 minute", "last 2 ghante", "pichle ghante": minutes back. */
@@ -756,7 +892,9 @@ object LocalEdit : LocalAgent.Reader {
         }
         if (d.words.isNotEmpty()) {
             val byWords = narrowWords(out, d.words)
-            out = if (byWords.isNotEmpty() || d.persons.isEmpty() && d.amount == null && d.from == null) byWords else out
+            // A saved thing said ("kal wali petrol entry") is never left out: none of it that day is none at all.
+            val thing = d.words.any { narrowWords(m.all, listOf(it)).isNotEmpty() }
+            out = if (byWords.isNotEmpty() || thing || d.persons.isEmpty() && d.amount == null && d.from == null) byWords else out
         }
         if (out.size > 1 && d.types.isNotEmpty()) out.filter { e -> d.types.any { typeOf[it] == e.type } }.takeIf { it.isNotEmpty() }?.let { out = it }
         return out
@@ -897,6 +1035,9 @@ object LocalEdit : LocalAgent.Reader {
 
     private val WORD = Regex("""\d+(?:\.\d+)?|[\p{L}\p{M}]+|\?""")
     private val PENDING = Regex("""(to Trash\?|or say yes\.)\s*$""")
+    /** The app's answers to a change and to a new name, read by [undoChange]. */
+    private val CHANGED = Regex("""Changed (.+) from ([\d,.]+) to ([\d,.]+)\.""")
+    private val RENAMED = Regex("""(.+) is now (.+)\.""")
 
     // ---------- words ----------
 
@@ -916,6 +1057,11 @@ object LocalEdit : LocalAgent.Reader {
     private val entryWords = setOf("entry", "entries", "entri", "entrie", "entery", "antry", "intry", "entr", "entriyan", "entrian", "entris", "antrian", "antriyan", "intriyan", "record", "records", "transaction", "transactions")
     private val manyEntries = setOf("entries", "entriyan", "entrian", "antrian", "antriyan", "intriyan", "entris", "records", "transactions")
     private val restoreWords = setOf("restore", "restor", "ristor", "ristore", "recover", "undelete")
+    /** Delete words that also settle, deduct or talk ("hisab clear", "advance kaat lo", "sab clear hai"): see [deleteSaid]. */
+    private val softDelete = setOf("clear", "saaf", "khatam", "kaat", "kato", "kaato", "katdo", "kaatdo", "nikal", "nikalo", "nikaldo", "cancel")
+    private val settleWords = setOf("clear", "cleared", "saaf", "barabar", "brabar", "chukta", "chuka", "chukaya", "chukay", "settle", "settled", "khatam", "nipta", "nipat")
+    /** Words after a delete word that tell it was done, not asked: "delete ho gaya", "clear hai". */
+    private val doneWords = setOf("ho", "hua", "hui", "hue", "hogaya", "hogya", "hogayi", "gaya", "gayi", "gaye", "hai", "hain", "tha", "thi")
     private val deleteWords = setOf("delete", "deleted", "hata", "hta", "htao", "hatado", "htado", "hatana", "hatao", "mita", "mitado", "mitana", "mitao", "remove", "remov",
         "erase", "cancel", "khatam", "trash", "udao", "uda", "urao", "ura", "kaat", "kato", "kaato", "katdo", "kaatdo", "saaf", "clear", "del", "dlt", "nikal", "nikalo", "nikaldo")
     private val backWords = setOf("wapas", "wapis", "vapas", "vapis", "waps", "wps", "wapass", "wapes", "back")
@@ -937,9 +1083,15 @@ object LocalEdit : LocalAgent.Reader {
     private val shareWords = setOf("pdf", "report", "statement", "print", "share", "bhejo", "send")
     private val weekWords = setOf("hafte", "hafta", "haftay", "hafty", "week")
     private val monthWords = setOf("mahine", "mahina", "mahinay", "month", "maheene", "mahene")
-    private val monthNames = setOf("january", "jan", "february", "feb", "march", "mar", "april", "apr", "may", "june", "jun", "july", "jul", "august", "aug",
-        "september", "sep", "sept", "october", "oct", "november", "nov", "december", "dec")
+    /** "pehli", "dusri": the place in a "Which one?" list said in words. */
+    private val pendingOrdinals = ordinals.filter { (k, v) -> v >= 0 && k[0].isLetter() }
+    /** A month's name to its number (0 is January). */
+    private val monthOf = mapOf("january" to 0, "jan" to 0, "february" to 1, "feb" to 1, "march" to 2, "mar" to 2, "april" to 3, "apr" to 3, "may" to 4,
+        "june" to 5, "jun" to 5, "july" to 6, "jul" to 6, "august" to 7, "aug" to 7, "september" to 8, "sep" to 8, "sept" to 8, "october" to 9, "oct" to 9,
+        "november" to 10, "nov" to 10, "december" to 11, "dec" to 11)
+    private val monthNames = monthOf.keys
     private val khataWords = setOf("khata", "khate", "khaata", "khatta", "khaate", "khatay", "account", "accounts", "ledger")
+    private val hisabWords = khataWords + setOf("hisab", "hisaab", "hesab", "balance")
     private val makeWords = setOf("bana", "banao", "banado", "banaen", "banayen", "banaye", "bnao", "bnado", "banana", "banaiye", "create", "make", "add")
     /** "hamid ka khata kholo", "open hamid's account": to look at an account, not to make one (that takes "naya" or "new" with it). */
     private val openWords = setOf("open", "kholo", "khol")
@@ -954,6 +1106,11 @@ object LocalEdit : LocalAgent.Reader {
     private val accountFiller = setOf("ka", "ki", "ke", "kaa", "ek", "a", "an", "the", "for", "named", "called", "naam", "se", "mera", "meri", "mere", "hamara", "liye", "lie",
         "please", "plz", "do", "de", "dein", "den", "karo", "kar", "new", "hai", "chahiye", "of", "with", "us", "is", "mein", "me", "main", "bhi")
     private val nameWords = setOf("naam", "nam", "name", "nama", "naame")
+    /** Verbs of a rename besides [doWords]: "naam badal ke … rakhna", "rename". */
+    private val renameVerbs = setOf("rename", "bana", "banao", "banado", "badalke", "rakhna", "rakhdo", "likhdo")
+    /** Words about a name, never a new one: "naam pura likho", "naam lamba hai", "naam yaad nahi". */
+    private val notNewName = setOf("pura", "poora", "lamba", "chota", "chhota", "yaad", "pyara", "bohat", "bahut", "acha", "achha", "accha", "theek", "thik",
+        "sahi", "galat", "ghalat")
     private val typeWords = mapOf("lent" to "Paid", "received_back" to "Received", "borrowed" to "Borrowed", "paid_back" to "Paid back", "expense" to "Expense", "income" to "Income")
     private val typeOf = mapOf("lent" to Type.DIYA, "received_back" to Type.WAPIS_MILA, "expense" to Type.KHARCHA, "income" to Type.AAMDANI, "work" to Type.PURCHASE, "sale" to Type.SALE)
     private val genericItems = setOf("loans", "cash in", "sales", "purchases", "other")

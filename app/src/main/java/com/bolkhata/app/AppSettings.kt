@@ -10,12 +10,15 @@ object AppSettings {
     /** The settings the chat can change, as the app_setting tool names them. */
     val NAMES = listOf("clear_chat", "currency", "language", "header", "background", "open", "business", "add_business", "backup")
 
-    /** A currency code ("pkr", "riyal", "rupay"); null when it is not one. */
+    /** A currency code ("pkr", "riyal", "rupay"); null when it is not one: never any three letters ("kya", "how"). */
     fun currency(v: String): String? {
         val w = v.trim().lowercase(Locale.ROOT)
         currencyWords[w]?.let { return it }
-        return w.uppercase(Locale.ROOT).takeIf { Regex("[A-Z]{3}").matches(it) }
+        return w.uppercase(Locale.ROOT).takeIf { it in CURRENCIES && w !in plainWords }
     }
+
+    /** Everyday words that are also a currency's code ("all" is ALL, "try" TRY): never read as one. */
+    private val plainWords = setOf("all", "try", "top", "cup", "pen", "mad", "mop", "sos")
 
     private val currencyWords = mapOf(
         "riyal" to "SAR", "riyals" to "SAR", "saudi" to "SAR", "rupay" to "PKR", "rupees" to "PKR", "rupee" to "PKR", "pakistani" to "PKR",
@@ -80,16 +83,23 @@ object LocalSettings : LocalAgent.Reader {
         "badlo", "badal", "to", "the", "my", "mera", "meri", "is", "main", "me", "mein", "kr", "krdo", "kro", "on", "chalao", "laga", "lagao",
         "kholo", "khol", "open", "go", "jao", "par", "pe", "rang", "color", "colour", "mode", "tab", "page")
 
+    private val currencyWords = setOf("currency", "karansi", "kerensi", "currancy")
+    private val languageWords = setOf("language", "zaban", "zuban", "bhasha", "lang")
+    /** Words of a question: "meri currency kya hai", "language kaise badlein" ask about a setting, they never change it. */
+    private val askWords = setOf("kya", "kia", "kaun", "kon", "konsa", "konsi", "kaunsa", "kaunsi", "kaise", "kese", "kaisay", "kesay", "kesy", "how",
+        "what", "which", "kahan", "where", "kyun", "kyon", "why", "sakte", "sakti", "sakta")
+
     override fun read(s: LocalAgent.Said): LocalAgent.Reply? {
         val w = s.words
         if (w.isEmpty() || w.size > 6) return null
+        if ('?' in s.raw || w.any { it in askWords }) return howTo(s)?.let { LocalAgent.Reply(it) }
         val rest = w.filter { it !in doWords }
         val (setting, value) = when {
             "chat" in w && w.any { it in clearWords } && rest.all { it == "chat" || it in clearWords || it == "history" } -> "clear_chat" to ""
-            w.any { it in setOf("currency", "karansi", "kerensi", "currancy") } ->
-                "currency" to (rest.firstNotNullOfOrNull { x -> AppSettings.currency(x).takeIf { x !in setOf("currency", "karansi", "kerensi", "currancy") } } ?: return null)
-            w.any { it in setOf("language", "zaban", "zuban", "bhasha", "lang") } ->
-                "language" to (rest.filter { it !in setOf("language", "zaban", "zuban", "bhasha", "lang") }.joinToString(" ").ifBlank { return null })
+            w.any { it in currencyWords } ->
+                "currency" to (rest.firstNotNullOfOrNull { x -> AppSettings.currency(x).takeIf { x !in currencyWords } } ?: return null)
+            // "app ki zaban english kar do": the language named, never the other words with it.
+            w.any { it in languageWords } -> "language" to (languageSaid(rest.filter { it !in languageWords }) ?: return null)
             // "dark mode", "light theme", "background slate": never "light bill".
             ("background" in w || (w.any { it == "dark" || it == "light" } && w.any { it == "mode" || it == "theme" })) && rest.size <= 2 ->
                 "background" to (rest.filter { it != "background" }.joinToString(" ").ifBlank { w.firstOrNull { it == "dark" || it == "light" } ?: return null })
@@ -101,5 +111,26 @@ object LocalSettings : LocalAgent.Reader {
         }
         val out = s.use("app_setting", org.json.JSONObject().put("setting", setting).put("value", value))
         return LocalAgent.Reply(out.optString("done").ifBlank { out.optString("error").let { if (it.isBlank()) "Done." else "That could not be changed: $it." } })
+    }
+
+    /** A language among [words] ("roman urdu", "english", "french"), as said; null when none is one. */
+    private fun languageSaid(words: List<String>): String? {
+        val names = Locale.getAvailableLocales().map { it.getDisplayLanguage(Locale.ENGLISH).lowercase(Locale.ROOT) }.filter { it.length >= 4 }.toSet()
+        return (words.zipWithNext { a, b -> "$a $b" } + words).firstOrNull { AppSettings.language(it) != null || it in names }
+    }
+
+    /** The answer to a question about a setting: what it is now and how to change it; null when it names none. */
+    private fun howTo(s: LocalAgent.Said): String? {
+        val w = s.words
+        val pill = " or tap the 🌐 pill at the top."
+        return when {
+            "chat" in w && w.any { it in clearWords } -> "To clear the chat, say \"chat clear karo\"."
+            w.any { it in currencyWords } ->
+                (if (s.host.currency.isBlank()) "" else "Your currency is ${s.host.currency}. ") + "To change it, say \"currency USD karo\"$pill"
+            w.any { it in languageWords } -> "The app is in ${s.host.language}. To change it, say \"language Urdu karo\"$pill"
+            w.any { it == "dark" || it == "light" } && w.any { it == "mode" || it == "theme" } ->
+                "Dark mode is in the side menu (tap your business name at the top), or say \"dark mode on karo\"."
+            else -> null
+        }
     }
 }

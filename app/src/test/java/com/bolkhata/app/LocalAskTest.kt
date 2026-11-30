@@ -353,6 +353,17 @@ class LocalAskTest {
         assertTrue(thisMonth in again.used("make_pdf").toString())
     }
 
+    /** "pdf mat banao", "pdf kya hota hai": no PDF is made, only a word about it. */
+    @Test
+    fun noPdfWithoutARequest() {
+        listOf("pdf mat banao", "pdf nahi chahiye", "pdf kya hota hai", "pdf kaise banate hain", "hamid ka pdf mat bhejo", "pdf khul nahi raha").forEach {
+            pdf = null
+            val o = ask(it)
+            assertTrue(it, o.used("make_pdf") == null && pdf == null && o.text.isNotBlank())
+        }
+        assertNotNull(ask("hamid ka pdf bana do").used("make_pdf"))
+    }
+
     @Test
     fun byPerson() {
         val gave = ask("kis ko kitne diye").used("show")

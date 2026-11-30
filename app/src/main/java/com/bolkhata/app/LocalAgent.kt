@@ -61,6 +61,12 @@ object LocalAgent {
             used(name, input, out)
             return runCatching { JSONObject(out) }.getOrElse { JSONObject().put("text", out) }
         }
+
+        /** Shows the app's Delete / Cancel popup for [ids] ([what]: "Delete all 5 expense entries?"); nothing goes until Delete is tapped or a yes is said. */
+        fun askTrash(what: String, ids: Set<String>) {
+            host.askTrash(what, ids)
+            acted = true
+        }
     }
 
     /** What a reader made of the message: its sentence for the chat ("" when the card says it all), or "person|number" to ask with the option card. */

@@ -27,6 +27,9 @@ object LocalAsk : LocalAgent.Reader {
         if (!bare && !m.asking(who, p, prev != null)) return null
         who.unsure?.let { (word, choices) -> return LocalAgent.Reply("Which ${cap(word)} do you mean: ${or(choices)}?") }
         return when {
+            // "pdf mat banao", "pdf kaise banate hain": no PDF, only a word on it.
+            m.has("pdf") && s.words.any { it in notMade } -> LocalAgent.Reply(if (s.words.any { it in setOf("mat", "dont", "chahiye", "chaiye", "want") })
+                "Okay, no PDF." else "To make a PDF, say \"PDF bana do\", or tap ⋮ › Export PDF at the top.")
             m.has("pdf") -> pdf(s, m, p, prev)
             m.has("rate") -> rate(s, p)
             m.aboutAccounts(who) -> accounts(s, m, who.names)
@@ -218,6 +221,10 @@ object LocalAsk : LocalAgent.Reader {
         LocalAgent.Reply("Cash in hand: " + money(s.use("balances", JSONObject()).optDouble("cash_in_hand", 0.0), s.host.currency) + ".")
 
     /** A PDF of what was asked (or of the last look-up) to share. */
+    /** Words that say no PDF is wanted now: "mat", "nahi chahiye", a how-to or what-is question, "khul nahi raha". */
+    private val notMade = setOf("mat", "nahi", "nahin", "nhi", "nai", "no", "not", "dont", "kya", "kia", "kaise", "kese", "kesay", "how", "what",
+        "kyun", "kyon", "why", "hota", "hoti", "sakte", "sakta", "sakti")
+
     private fun pdf(s: LocalAgent.Said, m: Msg, fresh: Pick, prev: JSONObject?): LocalAgent.Reply {
         val p = if (!fresh.any && prev != null) Pick.of(prev).with(fresh) else fresh
         val title = when {

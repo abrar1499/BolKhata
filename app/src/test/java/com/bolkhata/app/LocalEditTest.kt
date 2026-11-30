@@ -31,13 +31,16 @@ class LocalEditTest {
         val trashed = mutableSetOf<String>()
         var bin = listOf<Entry>()
         var setup = SideSetup(people = mapOf("Hamid Akram" to Sides.STAFF, "Zubair Latif" to Sides.STAFF, "Nargis Salim Rashid" to Sides.CUSTOMERS))
+        /** The entries the app's Delete / Cancel popup was shown for. */
+        var popup = emptySet<String>()
         val host = AiAgent.Host(
             entries = { entries }, add = { entries = it + entries },
             update = { changed -> entries = entries.map { e -> changed.firstOrNull { it.id == e.id } ?: e } },
             trash = { ids -> trashed += ids; bin = entries.filter { it.id in ids } + bin; entries = entries.filter { it.id !in ids } },
             names = { (entries.map { it.person } + setup.people.keys).map { it.trim() }.filter { it.isNotBlank() }.distinct() },
             currency = "PKR", setup = { setup }, saveSetup = { setup = it },
-            trashed = { bin }, restore = { ids -> entries = bin.filter { it.id in ids } + entries; bin = bin.filter { it.id !in ids }; trashed -= ids }
+            trashed = { bin }, restore = { ids -> entries = bin.filter { it.id in ids } + entries; bin = bin.filter { it.id !in ids }; trashed -= ids },
+            askTrash = { _, ids -> popup = ids }
         )
         private val history = mutableListOf<String>()
         private var justSaved = emptyList<String>()
@@ -419,7 +422,7 @@ class LocalEditTest {
     @Test fun questionsAreLeft() = listOf(
         "how much hamid owes", "hamid ka baqi kitna hai", "staff mein kaun kaun hai", "hamid ka hisab batao", "hamid ke hisab ka pdf bana do",
         "is mahine ka kharcha kitna hai", "kahan kahan laga", "kya hamid staff mein hai?", "hamid staff hai na", "hamid ka naam kya hai",
-        "delete kaise karte hain", "paise wapas lao", "mera naam abrar hai"
+        "paise wapas lao", "mera naam abrar hai"
     ).forEach { leaves(it) }
 
     @Test fun moreAfterASaveIsLeft() = listOf("hamid ko 250 diye", "us ne 10000 diye", "hamid ko 500 aur diye", "kal hamid ko 300 diye the", "petrol 70 tha").forEach { text ->
@@ -438,5 +441,127 @@ class LocalEditTest {
     fun aNewAccountCanStillBeOpened() = Books().run {
         say("diesel ka naya expense khata kholo")
         assertTrue("add_account" in tools)
+    }
+
+    // ---- safety: nothing deleted, renamed or restored beyond what was asked
+
+    /** "hisab clear / barabar" settles an account: its balance and a question, never a delete; "advance kaat lo" deducts. */
+    @Test
+    fun settlingIsNotDeleting() {
+        listOf("hamid ka hisab clear kar do", "hamid ka hisab barabar ho gaya", "Hamid ka advance kaat lo", "Salim Khan ka hisaab clear").forEach { text ->
+            Books().run {
+                val r = say(text)?.text.orEmpty()
+                assertTrue("$text deleted $trashed", trashed.isEmpty() && "delete_entries" !in tools)
+                if ("hamid" in text.lowercase()) assertTrue("$text -> $r", "30,000" in r)
+            }
+        }
+        Books().run {
+            assertTrue("?" in say("hamid ka hisab clear kar do")!!.text)
+            say("haan")
+            assertTrue(trashed.isEmpty())
+        }
+        // Talk with a delete word deletes nothing; a delete of entries named still does.
+        listOf("sab clear hai bhai", "bus nikal gayi", "sab kuch clear ho gaya").forEach { text ->
+            Books().run { say(text); assertTrue("$text used $tools", "delete_entries" !in tools && trashed.isEmpty()) }
+        }
+        Books().run { say("tea delete kar do"); assertEquals(setOf("x3"), trashed.toSet()) }
+        Books().run { assertTrue("?" in say("hamid ki entry clear kar do")!!.text); assertTrue(trashed.isEmpty()) }
+    }
+
+    /** "saare kharche delete kar do" picks the expenses only and waits on the Delete popup; a yes deletes those. */
+    @Test
+    fun aKindIsDeletedOnlyAfterTheQuestion() = Books().run {
+        val r = say("sare kharche delete kar do")!!.text
+        assertEquals(setOf("x1", "x3", "x5"), popup)
+        assertTrue(r, "3" in r && trashed.isEmpty())
+        say("haan")
+        assertEquals(setOf("x1", "x3", "x5"), trashed.toSet())
+        Books().run { say("delete all expenses"); assertEquals(setOf("x1", "x3", "x5"), popup); assertTrue(trashed.isEmpty()) }
+        Books().run { say("sari income delete kar do"); assertEquals(setOf("i1"), popup); assertTrue(trashed.isEmpty()) }
+    }
+
+    /** A name or a number said while "Delete all…?" waits lists the fewer entries it picks; nothing goes without a choice. */
+    @Test
+    fun aDetailToAWaitingDeleteAsksAgain() = listOf("hamid", "500").forEach { detail ->
+        Books().run {
+            say("sari entries delete kar do")
+            val r = say(detail)!!.text
+            assertTrue("$detail deleted $trashed", trashed.isEmpty())
+            assertTrue(r, "?" in r)
+        }
+    }
+
+    /** Answers to "Which one? Say 1, 2… or all.": a bare yes asks again, "pehli nahi dusri" the second, a month the one of it. */
+    @Test
+    fun whichOneIsReadRight() {
+        Books().run { say("petrol wali entry delete kar do"); assertTrue("?" in say("haan")!!.text); assertTrue(trashed.isEmpty()) }
+        Books().run { say("petrol wali entry delete kar do"); say("pehli nahi dusri"); assertEquals(listOf("x5"), trashed.toList()) }
+        Books().run { say("petrol wali entry delete kar do"); say("nahi"); assertTrue(trashed.isEmpty()) }
+        val month = java.text.SimpleDateFormat("MMMM", java.util.Locale.ENGLISH).format(java.util.Date(now - 35 * day)).lowercase()
+        Books().run { say("petrol wali entry delete kar do"); say("$month wali"); assertEquals(listOf("x5"), trashed.toList()) }
+        Books().run { say("petrol wali entry delete kar do"); say("dono"); assertEquals(setOf("x1", "x5"), trashed.toSet()) }
+    }
+
+    /** The same delete said twice deletes once; "dono" with one entry in view asks which two. */
+    @Test
+    fun repeatedOrBothDeletesReachNoMore() {
+        Books().run {
+            saved("chai 30", Entry("c1", Type.KHARCHA, 30.0, Cat.KHANA, "Chai", "", "", now, now))
+            say("last entry delete kar do")
+            say("last entry delete kar do")
+            assertEquals(listOf("c1"), trashed.toList())
+        }
+        Books().run {
+            saved("chai 50", Entry("c1", Type.KHARCHA, 50.0, Cat.KHANA, "Chai", "", "", now, now))
+            assertTrue("?" in say("dono delete kar do")!!.text)
+            assertTrue(trashed.isEmpty() && popup.isEmpty())
+        }
+        // "ye" after a save and a thanks is still the entry saved.
+        Books().run {
+            saved("petrol 60", Entry("c1", Type.KHARCHA, 60.0, Cat.TRANSPORT, "Petrol", "", "", now, now))
+            say("shukriya")
+            say("ye delete kar do")
+            assertEquals(listOf("c1"), trashed.toList())
+        }
+    }
+
+    /** Restore brings back the entry named, both for "dono", and the one a picked delete or a slip took. */
+    @Test
+    fun restoreBringsBackWhatWasMeant() {
+        Books().run {
+            say("tea delete kar do"); say("petrol 60 wali entry delete kar do"); say("chai wali wapas lao")
+            assertEquals(listOf("x1"), trashed.toList())
+        }
+        Books().run {
+            say("tea delete kar do"); say("petrol 60 wali entry delete kar do"); say("dono wapas lao")
+            assertTrue(trashed.isEmpty())
+        }
+        Books().run { say("petrol wali entry delete kar do"); say("1"); say("wapas lao"); assertTrue(trashed.isEmpty()) }
+        Books().run { say("chai wali entry delete kar do"); say("galti se delete ho gaya"); assertTrue(trashed.isEmpty()) }
+    }
+
+    /** "undo" or "pehle jaisa kar do" after a change or a new name puts the old one back. */
+    @Test
+    fun undoPutsTheChangeBack() {
+        listOf("undo", "pehle jaisa kar do").forEach { text ->
+            Books().run { say("petrol 60 wali entry 70 kar do"); assertEquals(70.0, byId("x1")!!.amount, 0.0); say(text); assertEquals(60.0, byId("x1")!!.amount, 0.0) }
+        }
+        Books().run { say("hamid ka naam hamid ali kar do"); say("undo"); assertEquals("Hamid Akram", byId("a1")!!.person) }
+    }
+
+    /** Talk about a name renames no one; a rename takes a change verb and a name ("to" left out). */
+    @Test
+    fun talkAboutANameRenamesNoOne() {
+        listOf("hamid ka naam acha hai", "nargis ka naam mujhe yaad nahi", "hamid ka naam galat likha hai", "hamid ka naam pura likho", "salim raza ka naam sahi hai")
+            .forEach { text -> Books().run { say(text); assertTrue("$text used $tools", "rename_person" !in tools) } }
+        Books().run { say("change hamid's name to hamid ali"); assertEquals("Hamid Ali", byId("a1")!!.person) }
+        Books().run { say("hamid ka naam hamid ali kar do"); assertEquals("Hamid Ali", byId("w1")!!.person) }
+    }
+
+    /** "delete kaise karte hain": how to delete, nothing deleted. */
+    @Test
+    fun howToDeleteDeletesNothing() = Books().run {
+        assertTrue("long-press" in say("delete kaise karte hain")!!.text)
+        assertTrue(tools.isEmpty() && trashed.isEmpty())
     }
 }
