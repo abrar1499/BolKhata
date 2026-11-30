@@ -4,9 +4,28 @@ package com.bolkhata.app
  * Misspelt words put right, for a message the app did not understand: "khta dikhaoo" is read as "khata dikhao". The
  * known words are every word list of the app's own readers (taken from them directly, so a word added there is known
  * here too). A word is only changed when it is clearly one known word: the same consonants in the same order, one
- * letter off (two in a long word), and no other known word of another meaning just as near.
+ * letter off (two in a long word), and no other known word of another meaning just as near. Everyday words are words
+ * themselves ("baat" is not "bata"), and talk is never made into a look-up or an entry: a word becomes a money or look-up
+ * word only in a message with a number or another such word.
  */
 object Spell {
+    /**
+     * Everyday words one letter from a word of the readers, that are words themselves: "baat" (not "bata": tell), "karachi"
+     * (not "karcha"), "mode" (not "made"), "hath" (not "hata": delete). Never put right, and no other word is put right into one.
+     */
+    private val everyday = setOf(
+        "baat", "baatein", "batein", "batata", "batati", "batate", "sunao", "wah", "waah", "kamaal", "kamal", "khairiyat", "khairiat",
+        "khayal", "chaal", "kehna", "manana", "bura", "buri", "ghatiya", "pakka", "insaan", "very", "later", "full", "short", "met",
+        "thak", "thaka", "thaki", "neend", "paida", "paya", "parhta", "parhte", "parhti", "parhi", "parha", "likha", "likhi", "karun",
+        "raho", "piyo", "aayegi", "aati", "aate", "banate", "dila", "doon", "uthaya", "uthana", "chalana", "chalao", "lautao",
+        "chahta", "chahti", "chahte", "khul", "kholi", "bol", "leni", "deni", "dalni", "daalni", "pad", "dosti", "dosto", "bete",
+        "behnein", "tumhari", "naukri", "karachi", "abadi", "eid", "son", "shab", "mehngai", "barabar", "band", "mode", "theme",
+        "bell", "movie", "tile", "ret", "sariya", "inaam", "hath", "bad", "bare", "bore", "minus", "ache"
+    )
+
+    /** Whether [word] is an everyday word ("baat", "kamaal"), never another word misspelt. */
+    fun isEveryday(word: String) = word.lowercase() in everyday
+
     /** Every known spelling, with the lists it is in (words sharing a list mean the same kind of thing). */
     private val known: Map<String, Set<String>> by lazy {
         val out = HashMap<String, MutableSet<String>>()
@@ -33,8 +52,23 @@ object Spell {
         out.filterKeys { w -> w.length >= 3 && w.all { it in 'a'..'z' } }
     }
 
+    /** Lists of the words that show a message is about money: a thing, a unit, "kharcha", "hisab", "batao". */
+    private val signs = setOf("Parser.rules", "Parser.incomeRules", "Parser.assetWords", "LocalAsk.cats", "LocalAdd.unitWords", "Parser.unitWords") +
+        listOf("batao", "dikhao", "list", "detail", "hisab", "report", "khata", "balance", "pdf", "entries", "kholo", "total", "owe", "lene", "dene",
+            "profit", "loss", "worth", "count", "rate", "kitna", "kharcha", "income", "sale", "cash", "paise", "udhaar", "kharida").map { "LocalAsk.forms=$it" }
+
+    /** [signs] and the verbs that are everyday talk too ("aya", "karo", "liya"): the words that make a message a look-up, a command or an entry. */
+    private val weighty = signs + listOf("diye", "mile", "liye", "cmd").map { "LocalAsk.forms=$it" }
+
+    /** A word of one of [lists]. */
+    private fun weighs(word: String, lists: Set<String> = weighty) = known[word].orEmpty().any { l -> l in lists || l.substringBefore('=').substringBefore('#') in lists }
+
+    /** A word that shows a message is about money: one of [signs], a number word, a month or year ("expanse this month"). */
+    private fun money(word: String) = weighs(word, signs) || known[word].orEmpty().any { numberList(it) || it.startsWith("LocalAsk.months") ||
+        it in setOf("LocalAsk.forms=mahina", "LocalAsk.forms=hafta", "LocalAsk.forms=saal") }
+
     /** Whether the app's own readers know [word] (the brain may only add words it does not). */
-    fun knows(word: String) = word.lowercase() in known || (Understand.isCommonName(word) && !Lexicon.isName(word))
+    fun knows(word: String) = word.lowercase().let { it in known || it in everyday } || (Understand.isCommonName(word) && !Lexicon.isName(word))
 
     /** A list of number words: "dedh", "sau", "lakh". */
     private fun numberList(list: String) = list.startsWith("NumberWords.") || "multipliers" in list || "halves" in list
@@ -67,14 +101,14 @@ object Spell {
     fun fix(text: String, names: Collection<String> = emptyList()): String {
         val own = names.flatMap { it.lowercase().split(Regex("[^\\p{L}]+")) }.toSet()
         val words = text.split(' ')
-        return words.mapIndexed { at, raw ->
+        val put = words.mapIndexed { at, raw ->
             val w = raw.lowercase()
             // A new person's name ("bilal", "tariq") is not a misspelt word, nor is a word where a name stands ("motion ko":
             // Mohsin misheard, which the readers match to the saved name).
             val namePlace = words.getOrNull(at + 1)?.lowercase() in setOf("ko", "ku", "ne", "nay", "ny", "se", "sy", "say") ||
                 words.getOrNull(at - 1)?.lowercase() in setOf("to", "from")
-            if (w.length < 3 || !w.all { it in 'a'..'z' } || w in known || w in own || Understand.isCommonName(w) || Lexicon.isName(w) ||
-                Lexicon.thing(listOf(w)) != null) return@mapIndexed raw
+            if (w.length < 3 || !w.all { it in 'a'..'z' } || w in known || w in everyday || w in own || Understand.isCommonName(w) || Lexicon.isName(w) ||
+                Lexicon.thing(listOf(w)) != null || (namePlace && own.any { Understand.closeName(w, it) })) return@mapIndexed raw
             val edits = if (w.length <= 5) 1 else 2
             // Known words with the same consonants, also when two letters were swapped ("rikcshaw", "paacnh").
             val swaps = (0 until w.length - 1).map { i -> w.substring(0, i) + w[i + 1] + w[i] + w.substring(i + 2) }
@@ -94,6 +128,12 @@ object Spell {
             if (namePlace && nearest.all { n -> known[n].orEmpty().all { it.startsWith("Parser.rules#") } }) return@mapIndexed raw
             // Several known words just as near with no list in common: it is not clear which was meant.
             if (nearest.map { known[it].orEmpty() }.reduce { a, b -> a intersect b }.isEmpty()) raw else nearest.maxByOrNull { Normalizer.similarity(w, it) } ?: raw
+        }
+        // Talk is not made into a look-up or an entry ("koi baat nahi", "ghatiya app"): a word put right into a money or look-up
+        // word needs a number or another word about money in the message.
+        val plain = put.map { it.lowercase().filter(Char::isLetter) }
+        return put.mapIndexed { at, w ->
+            if (w == words[at] || !weighs(plain[at]) || words.indices.any { i -> i != at && (words[i].any(Char::isDigit) || money(plain[i])) }) w else words[at]
         }.joinToString(" ")
     }
 }

@@ -417,4 +417,46 @@ class LocalAskTest {
     /** Asking what the app can help with is not a look-up ("No entries."): the other readers or the AI answer it. */
     @Test
     fun askingForHelpIsNotALookUp() = listOf("kya madad kr sakty ho", "kya madad kar sakte ho", "help").forEach { assertNull(it, ask(it).reply) }
+
+    /** A saved name in talk is no money: no balance, no card, no "Which Salim?" (a plain line for a question, the AI answers it). */
+    @Test
+    fun aSavedNameInTalkIsNoLookUp() {
+        listOf("hamid kab aayega", "nargis ki shaadi kab hai", "hamid kahan hai", "zubair ne baat ki", "hamid se baat hui thi",
+            "salim kal shaadi pe ja raha hai", "Hamid kal aayega kya?").forEach {
+            val o = ask(it)
+            assertTrue("$it -> ${o.text}", o.tools.isEmpty() && o.card.isBlank() && "owe" !in o.text && "Which" !in o.text)
+        }
+        says("Hamid Akram owes you 30,000", "hamid ka hisab", "hamid?", "hamid kitna", "hamid ke kitne paise hain")
+    }
+
+    /** Talk that asks something not in the books ("eid kab hai", "kya baat hai") shows no card; real look-ups still do. */
+    @Test
+    fun talkQuestionsShowNoCard() {
+        listOf("eid kab hai", "eid kab hai is saal", "kya baat hai", "koi baat nahi", "aaj kya plan hai?", "khana kha liya?", "ye movie show kab hai",
+            "aur batao", "kuch batao", "who is the prime minister of pakistan", "kitna acha app hai", "yaar aj kal na kuch samajh nahi aata kya karun").forEach {
+            val o = ask(it)
+            assertTrue("$it -> ${o.text} | ${o.card}", o.tools.isEmpty() && o.card.isBlank())
+        }
+        listOf("aaj ka kharcha", "hisab batao", "sab dikhao", "pura hisab dikhao", "hath mein kitne paise hain", "total expense", "kis kis se lena hai",
+            "petrol me jitni b transaction hoi hain dikhao", "khana?").forEach { assertTrue(it, ask(it).tools.isNotEmpty()) }
+        // "jitni" (as many as) is not "kitni": the petrol entries as a list.
+        assertEquals("list", ask("petrol ki jitni bhi entries hain sab dikhao").used("show")?.optString("view"))
+    }
+
+    /** After a look-up, a follow-up says only look-up words ("aur kal ka?"); a reaction ("pakka sahi hai?") shows nothing again. */
+    @Test
+    fun aReactionIsNoFollowUp() {
+        val first = ask("is mahine ka kharcha kitna hai")
+        val then = ask("pakka sahi hai?", first.notes.filter, first.card)
+        assertTrue(then.text, then.tools.isEmpty() && then.card.isBlank())
+        assertNotNull(ask("aur pichle mahine ka?", first.notes.filter, first.card).used("show"))
+    }
+
+    /** Dots used as spaces ("total.expense") and the saved entry again after "dobara batao", through the whole assistant. */
+    @Test
+    fun dottedWordsAndTheSavedEntryAgain() {
+        assertTrue(LocalAgent.run("ab tak.total.expense batao", host, now)?.text.orEmpty().replace(",", "").contains("Spent 995"))
+        val saved = LocalAgent.run("petrol 60", host, now)!!.added
+        assertEquals("Petrol 60 PKR.", LocalAgent.run("dobara batao", host, now, justSaved = saved)?.text)
+    }
 }

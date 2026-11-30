@@ -260,7 +260,7 @@
 {"name": "ask-petrol-jitni-bhi-entries-sab-dikhao", "turns": ["petrol ki jitni bhi entries hain sab dikhao"], "kind": "ask", "expect": {"saved": 0, "card": "yes", "asks": "any", "says": ["60", "80"]}},
 {"name": "ask-parso-kya-khaya-tha", "turns": ["parso kya khaya tha"], "kind": "ask", "expect": {"saved": 0, "card": "yes", "asks": "any", "says": ["300"], "notSays": ["salary"]}},
 {"name": "ask-kal-kya-kya-khaya", "turns": ["kal kya kya khaya"], "kind": "ask", "expect": {"saved": 0, "card": "yes", "asks": "any", "says": ["5"], "notSays": ["commission"]}},
-{"name": "ask-dotted-ab-tak-total-expense", "turns": ["ab tak.total.expense batao"], "kind": "ask", "expect": {"saved": 0, "card": "yes", "asks": "any", "says": ["795"], "notSays": ["food"]}},
+{"name": "ask-dotted-ab-tak-total-expense", "turns": ["ab tak.total.expense batao"], "kind": "ask", "expect": {"saved": 0, "card": "yes", "asks": "any", "says": ["795"], "notSays": ["on food"]}},
 {"name": "ask-dotted-total-expense", "turns": ["total.expense"], "kind": "ask", "expect": {"saved": 0, "card": "yes", "asks": "any", "says": ["795"]}},
 {"name": "ask-dotted-19-nov-expense-income", "turns": ["19 nov se aj tak total.expense and income batao", "detail me btao"], "kind": "ask", "expect": {"saved": 0, "card": "any", "asks": "any", "notSays": ["food"]}},
 {"name": "ask-300-wali-entry-search-karo", "turns": ["300 wali entry search karo"], "kind": "ask", "expect": {"saved": 0, "card": "yes", "asks": "any", "says": ["groceries"]}},

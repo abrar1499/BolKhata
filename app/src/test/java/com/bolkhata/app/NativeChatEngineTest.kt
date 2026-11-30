@@ -606,6 +606,12 @@ class NativeChatEngineNameTest {
 
     private fun msg(text: String, user: Boolean) = ChatMessage(text.hashCode().toString() + user, user, text)
 
+    /** A greeting or a new name that sounds like Salim ("assalam", "aslam") asks no "Which Salim?". */
+    @Test fun greetingsAndAslamAreNotSalim() = listOf("assalam o alaikum bhai kaise hain aap", "mera naam aslam hai", "slm").forEach {
+        val r = read(it)
+        assertTrue("$it -> ${r.reply}", "Salim" !in r.reply && r.kind != "open")
+    }
+
     @Test fun kyaHalHaiIsSmallTalkNotANameQuestion() {
         val r = read("kya hal hai")
         assertEquals("chat", r.kind)

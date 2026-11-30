@@ -19,12 +19,17 @@ object LocalAsk : LocalAgent.Reader {
         val m = Msg(s)
         // "kya madad kar sakte ho": a question about the app, not a look-up in the books.
         if (s.words.any { it == "madad" || it == "help" }) return null
+        // "dobara batao" right after a save: what was just saved, again.
+        if (s.justSaved.isNotEmpty() && s.words.any { it in again } && m.has("batao", "dikhao")) return savedAgain(s)
         val who = people(m)
         val prev = s.previous.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
         val p = m.pick(who)
         // A saved name alone ("hamid", "nargis?") opens that person's account.
         val bare = who.names.isNotEmpty() && m.words.indices.all { it in who.at || m.filler(it) || m.canon[it] in setOf("khata", "hisab") }
-        if (!bare && !m.asking(who, p, prev != null)) return null
+        // Talk, also when it asks something ("hamid kab aayega", "khana kha liya?"): no look-up; a plain line for a question (the AI
+        // answers it when there is one).
+        if (!bare && !(m.lookUp(who, p, prev != null) && m.asking(who, p, prev != null)))
+            return if (m.question(who, p, prev != null)) LocalAgent.Reply(TALK) else null
         who.unsure?.let { (word, choices) -> return LocalAgent.Reply("Which ${cap(word)} do you mean: ${or(choices)}?") }
         return when {
             // "pdf mat banao", "pdf kaise banate hain": no PDF, only a word on it.
@@ -70,6 +75,10 @@ object LocalAsk : LocalAgent.Reader {
         }
         return LocalAgent.Reply(said)
     }
+
+    /** The entries the last message saved, in words: "Petrol 60 PKR." */
+    private fun savedAgain(s: LocalAgent.Said): LocalAgent.Reply = LocalAgent.Reply(s.host.entries().filter { it.id in s.justSaved }
+        .joinToString(", ") { e -> listOf(e.person, e.item).filter { it.isNotBlank() }.joinToString(" · ") + " " + money(e.amount, s.host.currency) } + ".")
 
     /** Counted work or goods ("kitni bharai ki"): how many and what they came to, item by item. */
     private fun goods(s: LocalAgent.Said, p: Pick, t: JSONObject): LocalAgent.Reply? {
@@ -337,7 +346,9 @@ object LocalAsk : LocalAgent.Reader {
         /** Days were said (or "ab tak": all of them). */
         var span: Boolean = false,
         /** Words that name something nothing is saved for ("generator pe kitna laga"). */
-        var unknown: List<String> = emptyList()
+        var unknown: List<String> = emptyList(),
+        /** The categories are only guessed from a word ("aata": flour), no account or saved thing is named. */
+        var guess: Boolean = false
     ) {
         val what get() = cats.isNotEmpty() || words.isNotEmpty()
         val any get() = types.isNotEmpty() || what || persons.isNotEmpty() || span || last > 0 || min != null || max != null || minutes != null
@@ -398,7 +409,7 @@ object LocalAsk : LocalAgent.Reader {
             for (i in 0..ws.size - nw.size) if ((i until i + nw.size).none { it in at } && nw.indices.all { ws[i + it] == nw[it] }) { take(n, i, i + nw.size - 1); break }
         }
         for ((i, w) in ws.withIndex()) {
-            if (i in at || w.length < 3 || w.any(Char::isDigit) || m.vocab(i) || w in cats) continue
+            if (i in at || w.length < 3 || w.any(Char::isDigit) || m.vocab(i) || w in cats || Understand.notName(w)) continue
             var hits = m.names.filter { n -> w in words(n) }
             if (hits.size > 1) {
                 // "salim raza": the next or the one before narrows it.
@@ -496,7 +507,8 @@ object LocalAsk : LocalAgent.Reader {
         /** A question (or a look-up) rather than a new entry or a change. */
         fun asking(who: Who, p: Pick, prev: Boolean): Boolean {
             if ((command && !has("pdf")) || amounts.isNotEmpty()) return false
-            val asked = s.raw.trim().let { it.endsWith("?") || it.endsWith("؟") }
+            // "khana?", "kal ka?": a question mark on look-up words only ("khana kha liya?" is talk).
+            val asked = s.raw.trim().let { it.endsWith("?") || it.endsWith("؟") } && onlyPicks(who, p)
             val q = has("kitna", "kaun", "kis", "kahan", "kab", "which") || (has("how") && has("much", "many"))
             val weak = has("what", "kya") && (p.any || who.names.isNotEmpty() || book() != null)
             val show = has("dikhao", "batao", "list", "detail", "hisab", "report", "balance", "pdf", "entries", "kholo", "total", "owe", "lene", "dene",
@@ -505,6 +517,10 @@ object LocalAsk : LocalAgent.Reader {
             return q || weak || show || asked || (subject && !verb && who.names.isEmpty() && (p.span || words.size <= 2)) ||
                 (prev && (marker || words.size <= 3) && (subject || p.span || who.names.isNotEmpty()) && !verb)
         }
+
+        /** A question of any kind, also about something not in the books ("hamid kab aayega", "khana kha liya?"); no entry or change. */
+        fun question(who: Who, p: Pick, prev: Boolean) =
+            asking(who, p, prev) || (!command && amounts.isEmpty() && s.raw.trim().let { it.endsWith("?") || it.endsWith("؟") })
 
         /** A follow-up of the last look-up: short, or "aur …", "sirf …", "what about …". */
         fun followUp(fresh: Pick) = marker || words.size <= 4 || !(fresh.types.isNotEmpty() || fresh.what || fresh.persons.isNotEmpty())
@@ -516,6 +532,28 @@ object LocalAsk : LocalAgent.Reader {
             if (has("hisab", "khata", "kholo")) return true
             return p.types.isEmpty() && !p.what && !p.span && p.last == 0 && p.min == null && p.max == null &&
                 !has("list", "entries", "detail", "monthly", "highest", "count", "kahan", "category", "cheez", "wise", "har", "dikhao")
+        }
+
+        /**
+         * Whether the message is a look-up: it names a kind of entry, a saved thing or account, or says a word about money
+         * ("kharcha", "hisab", "diye") among look-up words only, or with a day. A question word, a day, a guessed word or a
+         * saved name in talk is not one ("eid kab hai", "hamid kab aayega", "koi baat nahi"), nor is a bare "batao" (the whole
+         * book needs "hisab", "entries", "sab dikhao"). A follow-up of the last look-up says only look-up words ("aur kal ka?").
+         */
+        fun lookUp(who: Who, p: Pick, prev: Boolean): Boolean {
+            val only = onlyPicks(who, p)
+            val money = has("list", "detail", "hisab", "report", "khata", "balance", "pdf", "entries", "total", "owe", "lene", "dene", "profit",
+                "loss", "worth", "count", "rate", "kharcha", "income", "sale", "cash", "paise", "udhaar", "kharida", "diye", "mile", "liye", "dali",
+                "laga", "kaam", "maal", "cheez", "category", "wise") || (has("how") && has("much", "many")) || highest || monthly || book() != null
+            val ask = has("batao", "dikhao", "kholo", "kitna")
+            return (prev && only) || p.types.isNotEmpty() || (p.what && !p.guess) || p.last > 0 || p.min != null || p.max != null ||
+                (who.names.isNotEmpty() && (money || ask)) || (money && (p.span || only)) || (ask && only && (p.span || (has("sab") && has("dikhao", "kholo"))))
+        }
+
+        /** Every word is a day, a person, a thing, a look-up word or filler ("aur kal ka?"): no talk in it ("pakka sahi hai?"). */
+        fun onlyPicks(who: Who, p: Pick) = words.indices.all { i ->
+            i in who.at || i in used || vocab(i) || words[i] in cats || words[i] in p.unknown || isItem(words[i]) ||
+                runCatching { Parser.guessCategory(words[i]) }.getOrNull() != null
         }
 
         fun aboutOwing() = has("owe", "lene", "dene") || (has("udhaar") && !has("diye", "liye")) ||
@@ -550,6 +588,7 @@ object LocalAsk : LocalAgent.Reader {
             val cs = mutableListOf<String>()
             val ws = mutableListOf<String>()
             val unknown = mutableListOf<String>()
+            var guessed = 0
             for (run in runs) {
                 val phrase = run.joinToString(" ") { words[it] }
                 if (run.size > 1 && run.none { words[it] in cats } && isItem(phrase)) { ws += phrase; continue }
@@ -565,7 +604,7 @@ object LocalAsk : LocalAgent.Reader {
                         w.length >= 4 && good(w) != null -> ws += good(w)!!.lowercase()
                         else -> {
                             val guess = runCatching { Parser.guessCategory(w)?.first }.getOrNull()
-                            if (guess != null) cs += guess.label
+                            if (guess != null) { cs += guess.label; guessed++ }
                             else if (words.getOrNull(i + 1) in setOf("pe", "par", "pr", "per", "ka", "ki", "ke", "wali", "wala", "wale") || words.getOrNull(i - 1) in setOf("on", "for", "of")) unknown += w
                         }
                     }
@@ -574,6 +613,7 @@ object LocalAsk : LocalAgent.Reader {
             p.cats = cs.distinct()
             p.words = ws.distinct()
             p.unknown = unknown
+            p.guess = ws.isEmpty() && cs.isNotEmpty() && guessed == cs.size
             p.types = types(who, p)
             return p
         }
@@ -808,6 +848,9 @@ object LocalAsk : LocalAgent.Reader {
         }
     }
 
+    /** With no AI, the answer to talk that asks something not in the books ("hamid kab aayega", "eid kab hai"). */
+    private const val TALK = "I can only answer about your entries, like \"aaj ka kharcha\" or \"kis se lena hai\"."
+
     // ---------------------------------------------------------------- words
 
     /** Ways people type the words that matter here, to one plain form. */
@@ -914,7 +957,8 @@ object LocalAsk : LocalAgent.Reader {
         "so", "far", "s", "can", "could", "would", "will", "need", "kuch", "koi", "hota", "hoti", "hote", "hoga", "hogi", "honge", "rahe", "raha", "rahi",
         "chuka", "chuke", "ho", "hoe", "hoa", "hoi", "huay", "abtak", "since", "much", "many", "how", "unhon", "unho", "usne", "usse", "unse", "unko",
         "isko", "usko", "inko", "time", "upar", "neeche", "zyada", "kam", "than", "more", "less", "just", "only", "also", "baad", "pehle", "tell",
-        "me", "mujhko", "humein", "hume", "humen", "ok", "okay", "acha", "theek", "thik", "bara", "bada", "barra", "bari", "badi", "mehnga", "mehngi"
+        "me", "mujhko", "humein", "hume", "humen", "ok", "okay", "acha", "theek", "thik", "bara", "bada", "barra", "bari", "badi", "mehnga", "mehngi",
+        "pura", "poora", "puri", "poori", "complete", "full", "whole", "hath", "haath", "jeb", "paas", "pas"
     )
 
     /** Words that are a category, to its label (a question says "food", the entry says Groceries). */
@@ -939,6 +983,8 @@ object LocalAsk : LocalAgent.Reader {
 
     private val books = mapOf("staff" to Sides.STAFF, "customers" to Sides.CUSTOMERS, "suppliers" to Sides.SUPPLIERS, "people" to Sides.PEOPLE)
     private val units = setOf("din", "hafta", "mahina", "saal")
+    /** "Again": "dobara batao", "phir se batao". */
+    private val again = setOf("dobara", "dubara", "dobarah", "phir", "again", "repeat")
     private val pairVerbs = setOf("kar", "kr", "daal", "dal", "bana", "hata", "mita", "badal", "likh", "rakh", "nikal", "bhej", "mila", "jod")
     private val pairEnds = setOf("do", "dein", "den", "dijiye", "dena", "dain", "dyn", "diya")
 
@@ -961,11 +1007,14 @@ object LocalAsk : LocalAgent.Reader {
 
     private fun dayNumber(w: String?): Int? = w?.let { Regex("""^(\d{1,2})(?:st|nd|rd|th)?$""").find(it) }?.groupValues?.get(1)?.toInt()?.takeIf { it in 1..31 }
 
-    /** A misspelt word one letter off (or two swapped) from a known form: "dikhaoo", "kharhca". */
+    /**
+     * A misspelt word one letter off (or two swapped) from a known form, from the same first letter: "dikhaoo", "kharhca".
+     * Not an everyday word ("kamaal" is not "kamai"), nor "jitni" (as many as) for "kitni".
+     */
     private fun fuzzy(w: String): String? {
-        if (w.length < 5 || w.any { !it.isLetter() }) return null
+        if (w.length < 5 || w.any { !it.isLetter() } || Spell.isEveryday(w)) return null
         fun swapped(a: String, b: String) = a.length == b.length && a.indices.count { a[it] != b[it] } == 2 && a.toList().sorted() == b.toList().sorted()
-        return forms.entries.filter { (k, _) -> k.length >= 5 && kotlin.math.abs(k.length - w.length) <= 1 && (Normalizer.distance(w, k) <= 1 || swapped(w, k)) }
+        return forms.entries.filter { (k, _) -> k.length >= 5 && k[0] == w[0] && kotlin.math.abs(k.length - w.length) <= 1 && (Normalizer.distance(w, k) <= 1 || swapped(w, k)) }
             .map { it.value }.distinct().singleOrNull()
     }
 

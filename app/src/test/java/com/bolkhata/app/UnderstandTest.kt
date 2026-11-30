@@ -1,6 +1,7 @@
 package com.bolkhata.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -141,5 +142,27 @@ class UnderstandTest {
     @Test fun rightNameIsKept() {
         assertEquals("Ashfaq", Understand.read("ashfaq ko 20 diye", emptyList()).contact ?: "Ashfaq")
         assertEquals(null, Understand.fixName("petrol"))
+    }
+
+    /** Names sound alike only from the same first sound; a three-letter word only as the name without vowels ("hmd"). */
+    @Test fun aslamIsNotSalimAndKhaIsNotKhan() {
+        assertFalse(Understand.closeName("aslam", "salim"))
+        assertFalse(Understand.closeName("assalam", "salim"))
+        assertFalse(Understand.closeName("kha", "khan"))
+        assertTrue(Understand.closeName("salem", "salim"))
+        assertTrue(Understand.closeName("saleem", "salim"))
+        assertTrue(Understand.closeName("osman", "usman"))
+        assertTrue(Understand.closeName("hmd", "hamid"))
+    }
+
+    /** Greetings are never a saved name: "assalam o alaikum", "slm" ask no "Which Salim?". */
+    @Test fun greetingsAreNoName() {
+        val salims = listOf("Nargis Salim Rashid", "Salim Khan", "Salim Raza")
+        listOf("assalam o alaikum bhai", "slm", "walaikum assalam", "mera naam aslam hai").forEach { said ->
+            val m = Understand.matchContact(said.split(" "), salims)
+            assertEquals(said, null, m.first)
+            assertTrue(said, m.second.isEmpty())
+        }
+        assertEquals("Salim Khan", Understand.matchContact(listOf("salim", "khan", "ko", "500"), salims).first)
     }
 }
