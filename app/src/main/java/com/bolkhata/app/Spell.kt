@@ -20,7 +20,8 @@ object Spell {
         "raho", "piyo", "aayegi", "aati", "aate", "banate", "dila", "doon", "uthaya", "uthana", "chalana", "chalao", "lautao",
         "chahta", "chahti", "chahte", "khul", "kholi", "bol", "leni", "deni", "dalni", "daalni", "pad", "dosti", "dosto", "bete",
         "behnein", "tumhari", "naukri", "karachi", "abadi", "eid", "son", "shab", "mehngai", "barabar", "band", "mode", "theme",
-        "bell", "movie", "tile", "ret", "sariya", "inaam", "hath", "bad", "bare", "bore", "minus", "ache"
+        "bell", "movie", "tile", "ret", "sariya", "inaam", "hath", "bad", "bare", "bore", "minus", "ache", "kitab", "kitaab",
+        "dikhata", "dikhati", "dikhate"
     )
 
     /** Whether [word] is an everyday word ("baat", "kamaal"), never another word misspelt. */

@@ -69,6 +69,9 @@ object LocalAgent {
         }
     }
 
+    /** The line for talk no reader can answer (the chat passes it over quietly in live voice). */
+    const val LOST = "Sorry, I didn't get that. Try 'tea 5' or 'food this month'."
+
     /** What a reader made of the message: its sentence for the chat ("" when the card says it all), or "person|number" to ask with the option card. */
     class Reply(val text: String, val ask: String = "")
 

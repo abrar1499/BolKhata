@@ -452,6 +452,46 @@ class LocalAskTest {
         assertNotNull(ask("aur pichle mahine ka?", first.notes.filter, first.card).used("show"))
     }
 
+    /**
+     * Talk that names a thing, a day or a books word ("chai piyoge?", "kal school band hai", "sab ka apna hisab hota hai") is
+     * no look-up: no card, no "No entries for …"; a clear ask about money still is one.
+     */
+    @Test
+    fun talkAboutAThingOrADayIsNoLookUp() {
+        listOf("chai piyoge?", "hisab kitab baad mein karenge pehle chai piyo", "sab ka apna hisab hota hai", "tumhara hisab alag hai yaar",
+            "tell me a joke", "kal se kharcha kam karunga", "aaj chai bohat achi thi", "kab aaoge ghar", "hamid ka ghar kahan hai",
+            "school ka report card aaya", "kiraya dena hai kal", "kitne saal ke ho", "kal school band hai", "aaj ghar jana hai",
+            "kal dukan khol di thi", "Today I will show you how to make tea", "I will show you today", "total bakwas hai").forEach {
+            val o = ask(it)
+            assertTrue("$it -> ${o.text} | ${o.card}", o.tools.isEmpty() && o.card.isBlank() && "No entries" !in o.text)
+        }
+        listOf("chai pe kitna kharcha hua", "sab ka hisab", "net worth", "net worth kya hai", "shuru se ab tak expense", "kal kitne ka nashta",
+            "bills me kya kya", "hamid ko jitny b paise diye hain dikhao", "how much cash do I have", "how many people owe me", "show me today's expenses",
+            "kitne din ka kharcha").forEach { assertTrue(it, ask(it).tools.isNotEmpty()) }
+        assertEquals("Profit 41,135 PKR this month.", ask("is mahine ka profit").text)
+    }
+
+    /** "?", "hain?" or a remark after a total is talk; a follow-up that asks something ("kis kis ko") goes on from it. */
+    @Test
+    fun aBareMarkOrRemarkIsNoFollowUp() {
+        val first = ask("is mahine ka kharcha kitna hai")
+        listOf("?", "hain?", "sach?", "hisab kitab bhi kya cheez hai", "chai peeni hai", "kitni der lagegi").forEach {
+            val then = ask(it, first.notes.filter, first.card)
+            assertTrue("$it -> ${then.text} | ${then.card}", then.tools.isEmpty() && then.card.isBlank())
+        }
+        val given = ask("udhaar kitna diya")
+        assertEquals("by_person", ask("kis kis ko", given.notes.filter, given.card).used("show")?.optString("view"))
+    }
+
+    /** An amount said as a number word ("kal das ka nashta") is a new entry, not a look-up: the whole assistant saves it. */
+    @Test
+    fun anAmountInWordsIsAnEntry() {
+        assertNull(ask("kal das ka nashta").reply)
+        assertNull(ask("aaj bees ka petrol").reply)
+        val saved = LocalAgent.run("aaj bees ka petrol", host, now)!!.added
+        assertEquals(listOf(20.0), entries.filter { it.id in saved }.map { it.amount })
+    }
+
     /** Dots used as spaces ("total.expense") and the saved entry again after "dobara batao", through the whole assistant. */
     @Test
     fun dottedWordsAndTheSavedEntryAgain() {

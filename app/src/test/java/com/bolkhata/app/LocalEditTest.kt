@@ -564,4 +564,17 @@ class LocalEditTest {
         assertTrue("long-press" in say("delete kaise karte hain")!!.text)
         assertTrue(tools.isEmpty() && trashed.isEmpty())
     }
+
+    /** A delete that names no entry ("remove ads", "dil se hata do", "wah" while a delete waits) is talk, not "I could not find that entry". */
+    @Test
+    fun aDeleteNamingNoEntryIsTalk() = Books().run {
+        listOf("remove ads", "usko dil se remove kar do", "is baat ko dimag se hata do").forEach {
+            assertEquals(it, LocalAgent.LOST, say(it)?.text)
+            assertTrue(it, trashed.isEmpty() && popup.isEmpty())
+        }
+        assertEquals("I could not find that entry.", say("biryani wali entry delete karo")?.text)
+        say("sari entries delete kar do")
+        assertEquals(LocalAgent.LOST, say("ek minute")?.text)
+        assertTrue(trashed.isEmpty())
+    }
 }

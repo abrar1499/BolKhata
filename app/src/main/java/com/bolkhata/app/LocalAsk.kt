@@ -347,6 +347,8 @@ object LocalAsk : LocalAgent.Reader {
         var span: Boolean = false,
         /** Words that name something nothing is saved for ("generator pe kitna laga"). */
         var unknown: List<String> = emptyList(),
+        /** Words that name nothing to look up ("garmi", "piyoge"): talk. */
+        var talk: List<String> = emptyList(),
         /** The categories are only guessed from a word ("aata": flour), no account or saved thing is named. */
         var guess: Boolean = false
     ) {
@@ -445,12 +447,25 @@ object LocalAsk : LocalAgent.Reader {
         private val nameWords = names.flatMap(::words).toSet()
         private val items = mutableMapOf<String, Boolean>()
         val words = s.words
-        val canon = words.map { w -> if (w in nameWords) w else forms[w] ?: if (w in cats || w in stop || isItem(w)) w else fuzzy(w) ?: w }.mapIndexed { i, c ->
+        val canon = words.mapIndexed { i, w ->
+            when {
+                w in nameWords -> w
+                w == "net" && words.getOrNull(i + 1) == "worth" -> "worth"
+                // "I will show you", "tell you": the person's own act, no look-up asked.
+                forms[w] in setOf("dikhao", "batao") && (words.getOrNull(i + 1) in you || words.getOrNull(i - 1) in setOf("i", "will", "ll", "shall", "gonna")) -> w
+                else -> forms[w] ?: if (w in cats || w in stop || isItem(w)) w else fuzzy(w) ?: w
+            }
+        }.let { base -> base.mapIndexed { i, c ->
             // "has to pay", "will pay": what is owed, not what was paid.
             val before = words.getOrNull(i - 1)
             val will = "will" in words.subList((i - 3).coerceAtLeast(0), i)
-            if (c == "diye" && words[i] in setOf("pay", "give") && (will || (before == "to" && words.getOrNull(i - 2) in setOf("has", "have", "need", "needs")))) "owe" else c
-        }
+            when {
+                c == "diye" && words[i] in setOf("pay", "give") && (will || (before == "to" && words.getOrNull(i - 2) in setOf("has", "have", "need", "needs"))) -> "owe"
+                // "khol di", "bana diya": the helping verb, no money given.
+                c == "diye" && words[i] in setOf("di", "diya", "dia", "de") && base.getOrNull(i - 1) in setOf("kholo", "bana", "cmd") -> "did"
+                else -> c
+            }
+        } }
         /** Positions read as a day, a filter or "last N". */
         val used = mutableSetOf<Int>()
         var from: String? = null
@@ -465,8 +480,14 @@ object LocalAsk : LocalAgent.Reader {
             readFilters()
         }
 
-        /** Numbers that are amounts (not a day, a filter or "last N"): a message with one is a new entry, not a question. */
-        val amounts = words.indices.filter { it !in used && words[it].first().isDigit() }
+        /**
+         * Numbers that are amounts (not a day, a filter or "last N"), also a number word before "ka" and a thing ("kal das ka
+         * nashta"): a message with one is a new entry, not a question.
+         */
+        val amounts = words.indices.filter { i ->
+            i !in used && (words[i].first().isDigit() || (words.getOrNull(i + 1) in setOf("ka", "ki", "ke") && i + 2 < words.size &&
+                runCatching { NumberWords.convert("${words[i]} rupay").substringBefore(' ').toDouble() }.getOrNull()?.let { it >= 3 } == true))
+        }
 
         fun isItem(w: String) = items.getOrPut(w) { w.length >= 3 && Query.select(entries, Query.Filter(items = listOf(w))).isNotEmpty() }
 
@@ -508,19 +529,29 @@ object LocalAsk : LocalAgent.Reader {
         fun asking(who: Who, p: Pick, prev: Boolean): Boolean {
             if ((command && !has("pdf")) || amounts.isNotEmpty()) return false
             // "khana?", "kal ka?": a question mark on look-up words only ("khana kha liya?" is talk).
-            val asked = s.raw.trim().let { it.endsWith("?") || it.endsWith("؟") } && onlyPicks(who, p)
+            val only = onlyPicks(who, p)
+            val asked = s.raw.trim().let { it.endsWith("?") || it.endsWith("؟") } && only
             val q = has("kitna", "kaun", "kis", "kahan", "kab", "which") || (has("how") && has("much", "many"))
             val weak = has("what", "kya") && (p.any || who.names.isNotEmpty() || book() != null)
             val show = has("dikhao", "batao", "list", "detail", "hisab", "report", "balance", "pdf", "entries", "kholo", "total", "owe", "lene", "dene",
                 "profit", "loss", "worth", "count", "rate") || highest || monthly || byPerson || byItem || (has("khata") && who.names.isNotEmpty())
-            val subject = has("kharcha", "income", "sale") || p.what
-            return q || weak || show || asked || (subject && !verb && who.names.isEmpty() && (p.span || words.size <= 2)) ||
-                (prev && (marker || words.size <= 3) && (subject || p.span || who.names.isNotEmpty()) && !verb)
+            // "kharcha aaj", "aur kal ka": a subject with nothing else said ("chai piyoge", "kal se kharcha kam karunga" are talk).
+            return q || weak || show || asked || (mentions(who, p) && only) ||
+                (prev && only && (marker || words.size <= 3) && (subject(p) || p.span || who.names.isNotEmpty()) && !verb)
         }
 
-        /** A question of any kind, also about something not in the books ("hamid kab aayega", "khana kha liya?"); no entry or change. */
+        private fun subject(p: Pick) = has("kharcha", "income", "sale") || p.what
+
+        /** A thing or a day said with no money done to it ("kharcha aaj", "kal school band hai", "kal family ke sath dinner hai"). */
+        private fun mentions(who: Who, p: Pick) = (subject(p) || p.talk.any { runCatching { Parser.guessCategory(it) }.getOrNull() != null }) &&
+            !verb && who.names.isEmpty() && (p.span || words.size <= 2)
+
+        /**
+         * A question of any kind, also about something not in the books ("hamid kab aayega", "khana kha liya?"), or talk that
+         * names a thing or a day ("kal school band hai"); no entry or change.
+         */
         fun question(who: Who, p: Pick, prev: Boolean) =
-            asking(who, p, prev) || (!command && amounts.isEmpty() && s.raw.trim().let { it.endsWith("?") || it.endsWith("؟") })
+            asking(who, p, prev) || (!command && amounts.isEmpty() && (s.raw.trim().let { it.endsWith("?") || it.endsWith("؟") } || mentions(who, p)))
 
         /** A follow-up of the last look-up: short, or "aur …", "sirf …", "what about …". */
         fun followUp(fresh: Pick) = marker || words.size <= 4 || !(fresh.types.isNotEmpty() || fresh.what || fresh.persons.isNotEmpty())
@@ -538,23 +569,44 @@ object LocalAsk : LocalAgent.Reader {
          * Whether the message is a look-up: it names a kind of entry, a saved thing or account, or says a word about money
          * ("kharcha", "hisab", "diye") among look-up words only, or with a day. A question word, a day, a guessed word or a
          * saved name in talk is not one ("eid kab hai", "hamid kab aayega", "koi baat nahi"), nor is a bare "batao" (the whole
-         * book needs "hisab", "entries", "sab dikhao"). A follow-up of the last look-up says only look-up words ("aur kal ka?").
+         * book needs "hisab", "entries", "sab dikhao"). A follow-up of the last look-up says only look-up words and something
+         * to look up ("aur kal ka?"; "?", "hain?" and "sach?" are talk).
          */
         fun lookUp(who: Who, p: Pick, prev: Boolean): Boolean {
+            // "kitne bachay hain aap ke", "tumhara hisab alag hai": about the one spoken to, not the books.
+            if (Regex("""\b(?:aap|ap)\s+(?:ke|ka|ki|kay)\b|\b(?:aapke|aapka|aapki|apke|apka|apki|tumhara|tumhare|tumhari|tera|teri|tere|your|yours)\b""").containsMatchIn(raw)) return false
             val only = onlyPicks(who, p)
             val money = has("list", "detail", "hisab", "report", "khata", "balance", "pdf", "entries", "total", "owe", "lene", "dene", "profit",
                 "loss", "worth", "count", "rate", "kharcha", "income", "sale", "cash", "paise", "udhaar", "kharida", "diye", "mile", "liye", "dali",
                 "laga", "kaam", "maal", "cheez", "category", "wise") || (has("how") && has("much", "many")) || highest || monthly || book() != null
             val ask = has("batao", "dikhao", "kholo", "kitna")
-            return (prev && only) || p.types.isNotEmpty() || (p.what && !p.guess) || p.last > 0 || p.min != null || p.max != null ||
-                (who.names.isNotEmpty() && (money || ask)) || (money && (p.span || only)) || (ask && only && (p.span || (has("sab") && has("dikhao", "kholo"))))
+            val q = has("kaun", "kis", "kahan", "kab", "which") || (has("how") && has("much", "many"))
+            // "kab", "kahan", "kaun" ask when, where, who: of money, not of a place or a day ("ghar kahan hai", "kab aaoge ghar").
+            val wh = has("kab", "kahan", "kaun")
+            val named = p.cats.isNotEmpty() && !p.guess
+            // Talk words in it ("chai piyoge?", "hisab kitab baad mein karenge", "school ka report card aaya"): only a clear ask
+            // about money, a saved thing or a person is a look-up ("hamid ko jitne paise diye dikhao").
+            if (p.talk.isNotEmpty()) {
+                val clear = ask || has("list", "detail", "total", "entries", "count", "pdf", "balance", "lene", "dene", "owe") ||
+                    (has("how") && has("much", "many")) || highest || monthly || byPerson || byItem || (who.names.isNotEmpty() && has("khata", "hisab"))
+                // The money it asks about: not the asking word itself ("total bakwas hai", "oldest entry").
+                val about = has("kharcha", "income", "sale", "cash", "paise", "udhaar", "kharida", "diye", "mile", "liye", "dali", "laga", "kaam", "maal",
+                    "profit", "loss", "worth", "hisab", "khata", "balance", "owe", "lene", "dene") || book() != null || p.types.isNotEmpty()
+                return (clear && (about || p.words.isNotEmpty() || who.names.isNotEmpty() || named || p.last > 0 || p.min != null || p.max != null)) || (wh && about)
+            }
+            // "kiraya dena hai kal", "fees deni hai": a payment still to make, not who owes what.
+            if (has("lene", "dene") && p.what && who.names.isEmpty() && book() == null && !ask && !q) return false
+            val thing = p.words.isNotEmpty() || (named && (money || ask || !wh))
+            // With nothing picked, "hisab" or "total" is a look-up as a short request ("sab ka hisab", "net worth kya hai"), not in a
+            // sentence ("sab ka apna hisab hota hai").
+            val request = ask || q || has("kya", "what") || s.raw.trim().endsWith("?") || words.size <= 3
+            return (prev && only && (p.any || who.names.isNotEmpty() || money || ask || q)) || p.types.isNotEmpty() || thing || p.last > 0 ||
+                p.min != null || p.max != null || (who.names.isNotEmpty() && (money || ask)) || (money && (p.span || (only && request))) ||
+                (ask && only && (p.span || (has("sab") && has("dikhao", "kholo"))))
         }
 
         /** Every word is a day, a person, a thing, a look-up word or filler ("aur kal ka?"): no talk in it ("pakka sahi hai?"). */
-        fun onlyPicks(who: Who, p: Pick) = words.indices.all { i ->
-            i in who.at || i in used || vocab(i) || words[i] in cats || words[i] in p.unknown || isItem(words[i]) ||
-                runCatching { Parser.guessCategory(words[i]) }.getOrNull() != null
-        }
+        fun onlyPicks(who: Who, p: Pick) = p.talk.isEmpty() && words.indices.none { it !in used && it !in who.at && words[it].first().isDigit() }
 
         fun aboutOwing() = has("owe", "lene", "dene") || (has("udhaar") && !has("diye", "liye")) ||
             (has("balance") && (has("kis", "kaun", "sab") || book() != null)) || (book() != null && has("hisab", "kitna", "paise", "udhaar"))
@@ -581,6 +633,7 @@ object LocalAsk : LocalAgent.Reader {
         /** The look-up the message asks for, by its words. */
         fun pick(who: Who): Pick {
             val p = Pick(persons = who.names, from = from, to = to, last = last, min = min, max = max, span = from != null || all)
+            val amountAsked = has("kitna", "batao", "dikhao", "kholo", "list", "total") || (has("how") && has("much", "many"))
             // Things and categories: the free words, side by side ("kachi eent") as one name.
             val free = words.indices.filter { it !in used && it !in who.at && !vocab(it) && !words[it].first().isDigit() }
             val runs = mutableListOf<MutableList<Int>>()
@@ -588,6 +641,7 @@ object LocalAsk : LocalAgent.Reader {
             val cs = mutableListOf<String>()
             val ws = mutableListOf<String>()
             val unknown = mutableListOf<String>()
+            val talk = mutableListOf<String>()
             var guessed = 0
             for (run in runs) {
                 val phrase = run.joinToString(" ") { words[it] }
@@ -603,9 +657,12 @@ object LocalAsk : LocalAgent.Reader {
                         isItem(w) -> ws += shown(w)
                         w.length >= 4 && good(w) != null -> ws += good(w)!!.lowercase()
                         else -> {
-                            val guess = runCatching { Parser.guessCategory(w)?.first }.getOrNull()
+                            // A category guessed from a word ("aata": flour) only when an amount or a list is asked ("namaz ka time
+                            // kya hai", "hisab kitab bhi kya cheez hai" are talk).
+                            val guess = if (!amountAsked) null else runCatching { Parser.guessCategory(w)?.first }.getOrNull()
                             if (guess != null) { cs += guess.label; guessed++ }
                             else if (words.getOrNull(i + 1) in setOf("pe", "par", "pr", "per", "ka", "ki", "ke", "wali", "wala", "wale") || words.getOrNull(i - 1) in setOf("on", "for", "of")) unknown += w
+                            else talk += w
                         }
                     }
                 }
@@ -613,6 +670,7 @@ object LocalAsk : LocalAgent.Reader {
             p.cats = cs.distinct()
             p.words = ws.distinct()
             p.unknown = unknown
+            p.talk = talk
             p.guess = ws.isEmpty() && cs.isNotEmpty() && guessed == cs.size
             p.types = types(who, p)
             return p
@@ -725,7 +783,8 @@ object LocalAsk : LocalAgent.Reader {
             // "ab tak", "aaj tak", "all time": everything so far.
             soFar.forEach { all = true; mark(it, it + 1) }
             canon.indices.filter { canon[it] == "alltime" }.forEach { all = true; mark(it) }
-            if (Regex("""\ball\s+time\b|\bso\s+far\b|\btill\s+now\b|\buntil\s+now\b|\bshuru\s+se\b""").containsMatchIn(s.lower)) all = true
+            if (Regex("""\ball\s+time\b|\bso\s+far\b|\btill\s+now\b|\buntil\s+now\b""").containsMatchIn(s.lower)) all = true
+            words.indices.filter { words[it] == "shuru" && words.getOrNull(it + 1) in setOf("se", "sy", "say") }.forEach { all = true; mark(it, it + 1) }
             if (all) return
             // "pichle 10 din", "last 2 months", "3 din ka"; "2 din pehle" is that one day.
             for (i in canon.indices) {
@@ -763,7 +822,8 @@ object LocalAsk : LocalAgent.Reader {
             }
             // "pichle mahine", "is hafte", "this year"; "mahine ka kharcha" is this month.
             for (i in canon.indices) {
-                if (i in used || canon[i] !in units || canon[i] == "din") continue
+                // "kitne saal ke ho": how many years, no period.
+                if (i in used || canon[i] !in units || canon[i] == "din" || canon.getOrNull(i - 1) == "kitna") continue
                 if (has("monthly", "har", "wise") || Regex("""\bmonth\s+by\s+month\b|\bper\s+month\b""").containsMatchIn(s.lower)) break
                 val lastOne = canon.getOrNull(i - 1) == "pichla" || canon.getOrNull(i - 2) == "pichla"
                 when (canon[i]) {
@@ -849,7 +909,7 @@ object LocalAsk : LocalAgent.Reader {
     }
 
     /** With no AI, the answer to talk that asks something not in the books ("hamid kab aayega", "eid kab hai"). */
-    private const val TALK = "I can only answer about your entries, like \"aaj ka kharcha\" or \"kis se lena hai\"."
+    private const val TALK = "I can only answer about your accounts, like \"aaj ka kharcha\" or \"kis se lena hai\"."
 
     // ---------------------------------------------------------------- words
 
@@ -983,6 +1043,8 @@ object LocalAsk : LocalAgent.Reader {
 
     private val books = mapOf("staff" to Sides.STAFF, "customers" to Sides.CUSTOMERS, "suppliers" to Sides.SUPPLIERS, "people" to Sides.PEOPLE)
     private val units = setOf("din", "hafta", "mahina", "saal")
+    /** "show you", "tell you": the one the person tells or shows, so not a look-up asked of the app. */
+    private val you = setOf("you", "u", "aapko", "apko", "tumhe", "tumhein", "tumko")
     /** "Again": "dobara batao", "phir se batao". */
     private val again = setOf("dobara", "dubara", "dobarah", "phir", "again", "repeat")
     private val pairVerbs = setOf("kar", "kr", "daal", "dal", "bana", "hata", "mita", "badal", "likh", "rakh", "nikal", "bhej", "mila", "jod")

@@ -543,7 +543,7 @@ object LocalEdit : LocalAgent.Reader {
         // "dono" means two: with no two in view it is asked, never the whole book.
         val two = twoSaid(m)
         val picked: List<Entry> = pickFor(m, wantAll) ?: return LocalAgent.Reply(if (two) "Which two entries should I delete?" else "Which entry should I delete?")
-        if (picked.isEmpty()) return LocalAgent.Reply("I could not find that entry.")
+        if (picked.isEmpty()) return notFound(narrowing?.let { again(m, m.s.raw) } ?: m)
         if (two && picked.size != 2 && !sure) return if (picked.size > 2) askWhich(m, picked) else LocalAgent.Reply("Which two entries should I delete?")
         if (picked.size > 1 && !wantAll && !picked.all { it.id in m.s.justSaved }) return askWhich(m, picked)
         // A detail added to a waiting delete ("hamid" after "Delete all 16 entries?"): the fewer it picks are listed, never deleted at once.
@@ -604,6 +604,17 @@ object LocalEdit : LocalAgent.Reader {
         }
         if (wantAll && !twoSaid(m)) return found(m, JSONObject())
         return null
+    }
+
+    /**
+     * Nothing found for a change or delete: said so when the message points at an entry (a saved person or thing, an amount,
+     * a day, a kind, "entry", "wali"); otherwise it is talk ("remove ads", "dil se hata do", "wah" while a delete waits).
+     */
+    private fun notFound(m: Msg): LocalAgent.Reply {
+        val d = describe(m)
+        val pointed = m.people.any { it.choices.isEmpty() } || m.has(entryWords) || m.w.any { it in setOf("wali", "wala", "wale", "vali") } ||
+            numbersSaid(m).isNotEmpty() || d.from != null || d.types.isNotEmpty() || d.words.any { Parser.guessCategory(it) != null || it in m.thingWords }
+        return LocalAgent.Reply(if (pointed) "I could not find that entry." else LocalAgent.LOST)
     }
 
     /** "dono" / "both" and no other all-word: two entries, never every one. */
@@ -763,7 +774,7 @@ object LocalEdit : LocalAgent.Reader {
         if (!withOld.any) return null
         m.people.firstOrNull { it.choices.isNotEmpty() }?.let { return which(it) }
         val list = located(m, withOld)
-        if (list.isEmpty()) return LocalAgent.Reply("I could not find that entry.")
+        if (list.isEmpty()) return notFound(m)
         if (list.size > 1) return LocalAgent.Reply("Which one: " + listed(list.take(4).map { option(it, m.s.now) }) + "?")
         val e = list[0]
         val r = m.s.use("update_entries", JSONObject().put("ids", JSONArray(listOf(e.id))).put("set", valueSet(m, e, new).first))
@@ -779,7 +790,7 @@ object LocalEdit : LocalAgent.Reader {
         if (saved.size != 2 || !pointed || !(m.has(khataWords) || m.has(nameWords)) || !(m.has(putWords) || m.has(doWords))) return null
         val (from, to) = saved
         val list = located(m, describe(m).copy(persons = listOf(from.name)))
-        if (list.isEmpty()) return LocalAgent.Reply("I could not find that entry.")
+        if (list.isEmpty()) return notFound(m)
         if (list.size > 1 && !m.has(allWords) && !m.w.contains("entries"))
             return LocalAgent.Reply("Which one: " + listed(list.take(4).map { option(it, m.s.now) }) + "?")
         val r = m.s.use("update_entries", JSONObject().put("ids", JSONArray(list.map { it.id })).put("set", JSONObject().put("person", to.name)))
