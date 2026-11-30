@@ -374,6 +374,64 @@ class LocalAddTest {
         saves("salim khan se 1500 mile") { has(Type.WAPIS_MILA, "Salim Khan", 1_500.0) }
     }
 
+    @Test fun theOneNamedDidItWithNoMarker() {
+        // "le gaya": the person took it, so it was given to them; "mujhe de gayi": they gave it to the owner.
+        saves("hamid 500 le gaya") { has(Type.DIYA, "Hamid Akram", 500.0) }
+        saves("salim khan 500 le gaya") { has(Type.DIYA, "Salim Khan", 500.0) }
+        saves("hamid aaj aaya tha 500 le gaya") { has(Type.DIYA, "Hamid Akram", 500.0) }
+        saves("nargis mujhe 10000 de gayi") { has(Type.WAPIS_MILA, "Nargis Salim Rashid", 10_000.0) }
+        saves("mohsin 500 de gaya") { has(Type.WAPIS_MILA, "Mohsin Javed", 500.0) }
+        // With no such word the owner still did it.
+        saves("hamid 500 diye") { has(Type.DIYA, "Hamid Akram", 500.0) }
+    }
+
+    @Test fun moneyFromSomeoneOwingNothingIsTaken() {
+        saves("aslam se 2000 liye") { has(Type.LIYA, "Aslam", 2_000.0) }
+        saves("zubair ne 1000 diye") { has(Type.LIYA, "Zubair Latif", 1_000.0) }
+        saves("aslam 2000 de gaya") { has(Type.LIYA, "Aslam", 2_000.0) }
+        // Someone who owes pays it back; given money earlier in the same message counts too.
+        saves("salim khan se 300 mile") { has(Type.WAPIS_MILA, "Salim Khan", 300.0) }
+        saves("aslam ko 5000 diye aur aslam se 2000 mile", 2) { has(Type.DIYA, "Aslam", 5_000.0) && has(Type.WAPIS_MILA, "Aslam", 2_000.0) }
+    }
+
+    @Test fun aGiftReceivedIsIncome() {
+        saves("eidi mili 2000") { has(Type.AAMDANI, amount = 2_000.0) }
+        saves("zakat mili 2000") { has(Type.AAMDANI, amount = 2_000.0) }
+        saves("shadi pe salami mili 5000") { has(Type.AAMDANI, amount = 5_000.0) }
+        // Given, it is spent.
+        saves("zakat di 2000") { has(Type.KHARCHA, amount = 2_000.0, cat = Cat.CHARITY) }
+        saves("petrol mila 300 ka") { has(Type.KHARCHA, amount = 300.0, cat = Cat.TRANSPORT) }
+    }
+
+    @Test fun paidForSomeone() {
+        // Paid to someone new for a saved person: on that person's account, the one paid in the note.
+        saves("maine hamid ke liye aslam ko 1000 diye") { has(Type.DIYA, "Hamid Akram", 1_000.0) && added.single().note == "Aslam" }
+        // Hamid paid for the owner's petrol: the owner's expense, and money taken from Hamid.
+        saves("hamid ne mere liye 500 ka petrol dalwaya", 2) { has(Type.KHARCHA, amount = 500.0, cat = Cat.TRANSPORT) && has(Type.LIYA, "Hamid Akram", 500.0) }
+        // "for" something, not someone: an expense with a note.
+        saves("hamid ke liye 500 ki dawai li") { has(Type.KHARCHA, amount = 500.0, cat = Cat.SEHAT) }
+    }
+
+    @Test fun goodsGivenBySomeoneAreBought() {
+        saves("nargis ne 5000 kachi eent di 1000 per 1000") { has(Type.PURCHASE, "Nargis Salim Rashid", 5_000.0) }
+        saves("nargis ko 1000 eent di 12 rupay ki ek") { has(Type.SALE, "Nargis Salim Rashid", 12_000.0) }
+    }
+
+    @Test fun aWholeAccountPaidIsAskedFirst() {
+        Books().run {
+            assertEquals("Nargis Salim Rashid owes you 60,000. Save 60,000 received to settle it?", say("nargis ne poore paise de diye")?.text)
+            assertTrue(added.isEmpty())
+            say("haan")
+            assertTrue(has(Type.WAPIS_MILA, "Nargis Salim Rashid", 60_000.0))
+        }
+        Books().run {
+            assertEquals("You owe Zubair Latif 3,000. Save 3,000 paid to settle it?", say("maine zubair ko sare paise de diye")?.text)
+            assertTrue(added.isEmpty())
+        }
+        // The words and the books do not agree: no settling ("sare paise" to someone who owes).
+        Books().run { assertTrue(say("maine mohsin ko sare paise de diye")?.text.orEmpty().let { "settle" !in it }); assertTrue(added.isEmpty()) }
+    }
+
     @Test fun praiseIsNoNewAccount() = Books().run {
         val before = setup.people
         assertEquals("Good to hear!", LocalAgent.run("nargis bahut achi customer hai", host, now)?.text)

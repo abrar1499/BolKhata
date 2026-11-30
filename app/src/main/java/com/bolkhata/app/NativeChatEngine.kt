@@ -279,9 +279,14 @@ object NativeChatEngine {
             if (payer == null) return chat("Who paid for that entry? Please give the person's saved name.")
             val selectionText = text.replace(payer, " ", ignoreCase = true)
             val filter = buildFilter(selectionText, contacts.filterNot { it.equals(payer, true) }, now, false)
-            return if (filter.from == null && filter.to == null && filter.cats.isEmpty() && filter.items.isEmpty() && filter.ids.isEmpty())
-                chat("Which expense did " + payer + " pay for? Add its date or item.")
-            else Fixed("", "paid_by", "", filter = filter, payer = payer)
+            val dated = filter.from != null || filter.to != null || filter.cats.isNotEmpty() || filter.ids.isNotEmpty()
+            // "nargis ne poore paise de diye": all of it, and no saved expense named, so money paid on the person's account.
+            val named = filter.items.any { it.length >= 3 && Query.select(entries, Query.Filter(types = setOf(Type.KHARCHA), items = listOf(it))).isNotEmpty() }
+            return when {
+                !dated && filter.items.isEmpty() -> chat("Which expense did " + payer + " pay for? Add its date or item.")
+                !dated && !named && has(words, fullWords) -> chat(owing(payer, entries, currency))
+                else -> Fixed("", "paid_by", "", filter = filter, payer = payer)
+            }
         }
 
         val wantsReread = has(words, setOf("wrong", "galat", "ghalat", "reread", "re-read")) &&
@@ -599,6 +604,20 @@ object NativeChatEngine {
     }
 
     private fun chat(reply: String) = Fixed("", "chat", reply)
+
+    /** "poore paise", "sara hisab", "baqi": all that was owed. */
+    private val fullWords = setOf("poore", "poora", "pura", "poori", "puri", "sara", "sare", "saara", "saare", "saari", "sab", "full", "baqi", "baki")
+
+    /** What [person]'s account stands at, from the saved entries, and how to save a payment on it. */
+    private fun owing(person: String, entries: List<Entry>, currency: String): String {
+        val owed = entries.filter { it.person.trim().equals(person.trim(), true) }.sumOf { personEffect(it) }
+        val n = String.format(Locale.US, "%,.0f", kotlin.math.abs(owed))
+        return when {
+            owed > 0.5 -> "$person owes you $n $currency. Say how much was paid, like \"${person.substringBefore(' ').lowercase(Locale.ROOT)} se ${n.replace(",", "")} mile\"."
+            owed < -0.5 -> "You owe $person $n $currency. Say how much was paid, like \"${person.substringBefore(' ').lowercase(Locale.ROOT)} ko ${n.replace(",", "")} diye\"."
+            else -> "Nothing is open with $person."
+        }
+    }
 
     private const val NOT_UNDERSTOOD = "Sorry, I didn't get that. Try 'tea 5' or 'food this month'."
 

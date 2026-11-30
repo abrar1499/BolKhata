@@ -496,6 +496,17 @@ class NativeChatEngineTest {
         assertTrue(result.filter.from != null)
     }
 
+    @Test fun allTheMoneyPaidIsNoExpensePaidFor() {
+        val books = entries + Entry("n1", Type.SALE, 40_000.0, Cat.SALES, "Pakki eent", "Nargis Salim Rashid", "", now, now)
+        val contacts = listOf("Nargis Salim Rashid", "Hamid Akram")
+        // No saved expense named: what she owes, and how to save it; nothing marked.
+        val r = NativeChatEngine.interpret("Nargis ne poore paise de diye", books, contacts, now = now)
+        assertEquals("chat", r.kind)
+        assertTrue(r.reply, r.reply.startsWith("Nargis Salim Rashid owes you 40,000"))
+        // A saved expense named: Hamid paid for it.
+        assertEquals("paid_by", NativeChatEngine.interpret("petrol ke paise hamid ne diye", books, contacts, now = now).kind)
+    }
+
     @Test fun routesWrongEntryRequestsToTheLocalRereader() {
         val result = read("laptop wali entry galat hai theek karo")
         assertEquals("reread", result.kind)

@@ -249,8 +249,8 @@ class EverydayTest {
         "bilal ko 3000 udhaar diye" to "gave 3000 Bilal",
         "ahmed ko 700 de diye" to "gave 700 Ahmed",
         "usman ko 2500 bheje" to "gave 2500 Usman",
-        "kamran ne 1000 diye" to "got 1000 Kamran",
-        "kamran se 1000 mil gaye" to "got 1000 Kamran",
+        "kamran ne 1000 diye" to "took 1000 Kamran",
+        "kamran se 1000 mil gaye" to "took 1000 Kamran",
         "mohsin ne pese wapis kar diye 1200" to "got 1200 Mohsin",
         "mohsin ne 1200 lauta diye" to "got 1200 Mohsin",
         "tariq se 5000 udhaar liye" to "took 5000 Tariq",
@@ -309,13 +309,17 @@ class EverydayTest {
         val get = listOf("%p se %a mile", "%p se %a mil gaye", "%p ne %a wapis kiye", "%p ne %a wapas kar diye", "%p ne %a lota diye", "got %a from %p")
         for ((p, who) in people) {
             for (form in give) { val (a, n) = amounts[k++ % amounts.size]; out += form.replace("%p", p).replace("%a", a) to "gave ${plainAmount(n)} $who" }
-            for (form in get) { val (a, n) = amounts[k++ % amounts.size]; out += form.replace("%p", p).replace("%a", a) to "got ${plainAmount(n)} $who" }
+            for (form in get) { val (a, n) = amounts[k++ % amounts.size]; out += form.replace("%p", p).replace("%a", a) to "${from(p, form)} ${plainAmount(n)} $who" }
         }
         val nods = listOf("ji", "jee", "g", "gi", "haan", "han", "ha", "haa", "ok", "okay", "okk", "yes", "theek hai", "thik hai", "acha", "achha",
             "shukriya", "thanks", "thank you", "hello", "hi", "salam", "assalam o alaikum", "kya hal hai", "kaise ho", "kese ho", "kase ho", "hru",
             "good morning", "bye", "allah hafiz", "nahi", "no", "nhi", "kuch nahi", "bas")
         out + nods.map { it to "none" }
     }
+
+    /** Money from a person: got back when they paid back or owe something in [books], else taken from them (they are owed it now). */
+    private fun from(person: String, form: String) =
+        if (Regex("wapis|wapas|lota").containsMatchIn(form) || person in setOf("mohsin", "salim khan", "salim raza", "nargis")) "got" else "took"
 
     /** One expected entry: what kind, how much, and a word of its person, category or item. */
     private class Want(val kind: String, val amount: Double, val word: String)
@@ -426,7 +430,7 @@ class EverydayTest {
                 in 0..6 -> { val (t, cat) = things.any1(); out += fillIn(spend.any1(), a, t = t) to "out $v $cat".trim() }
                 in 7..9 -> { val (p, who) = newPeople.any1(); out += fillIn(give.any1(), a, p = p) to "gave $v $who" }
                 10 -> { val (p, who) = saved.any1(); out += fillIn(give.any1(), a, p = p) to "gave $v $who" }
-                11, 12 -> { val (p, who) = (saved.take(4) + newPeople).any1(); out += fillIn(get.any1(), a, p = p) to "got $v $who" }
+                11, 12 -> { val (p, who) = (saved.take(4) + newPeople).any1(); val form = get.any1(); out += fillIn(form, a, p = p) to "${from(p, form)} $v $who" }
                 13 -> { val (p, who) = newPeople.any1(); out += fillIn(took.any1(), a, p = p) to "took $v $who" }
                 14 -> { out += fillIn(listOf("%dzubair ko %a wapis kiye%f", "%dzubair ko %a wapas kar diye%f", "%dzubair ka %a qarz utaar diya%f").any1(), a) to "back $v Zubair" }
                 15 -> { val (form, word) = income.any1(); out += fillIn(form, a) to "in $v $word".trim() }
