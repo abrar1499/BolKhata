@@ -255,7 +255,7 @@ class LocalAskTest {
         listOf("last 3 entries dikhao", "akhri 3 entries").forEach { assertEquals(it, 3, ask(it).used("show")?.optInt("last")) }
         val big = ask("100 se zyada kharche dikhao")
         assertEquals(100.0, big.used("show")!!.optDouble("min_amount"), 0.0)
-        assertEquals("3 entries.", big.text)
+        assertEquals("3 entries of 100 or more.", big.text)
         val today = ask("aaj ki entries")
         assertEquals("list", today.used("show")?.optString("view"))
         assertTrue(today.card.contains("Lunch"))
@@ -498,5 +498,116 @@ class LocalAskTest {
         assertTrue(LocalAgent.run("ab tak.total.expense batao", host, now)?.text.orEmpty().replace(",", "").contains("Spent 995"))
         val saved = LocalAgent.run("petrol 60", host, now)!!.added
         assertEquals("Petrol 60 PKR.", LocalAgent.run("dobara batao", host, now, justSaved = saved)?.text)
+    }
+
+    /** "500 se zyada ke kharche", "pichle 3 kharche", "top 3 expenses": a filter or a count is a question, never an amount to save. */
+    @Test
+    fun filtersAndCountsAreQuestions() {
+        listOf("100 se kam wale kharche", "kharche jo 100 se kam hain", "expenses under 100").forEach {
+            val o = ask(it)
+            assertTrue("$it -> ${o.text} | ${o.card}", "Tea" in o.card && "Petrol" in o.card && "Groceries" !in o.card)
+        }
+        listOf("above 100 expenses", "200 se upar ka kharcha", "100 سے زیادہ کے خرچے").forEach {
+            val o = ask(it)
+            assertTrue("$it -> ${o.card}", "Electricity" in o.card && "Groceries" in o.card && "Tea" !in o.card)
+        }
+        assertEquals("No expenses of 500 or more.", ask("500 se zyada ke kharche").text)
+        listOf("pichle 3 kharche", "last 3 expenses", "akhri 3 kharche").forEach { assertEquals(it, 3, ask(it).used("show")?.optInt("last")) }
+        listOf("top 3 expenses", "3 sab se bare kharche").forEach {
+            val o = ask(it)
+            assertEquals(it, listOf("x4", "x2", "t1"), o.notes.listIds)
+        }
+        assertEquals(listOf("x2"), ask("find the 300 entry").notes.listIds)
+        listOf("500 se zyada ke kharche", "pichle 3 kharche", "top 3 expenses").forEach { assertTrue(it, LocalAgent.run(it, host, now)!!.added.isEmpty()) }
+        // Still saved: an amount with a thing.
+        assertEquals(1, LocalAgent.run("chai 50", host, now)!!.added.size)
+    }
+
+    /** "sabse pehli entry", "aakhri kharcha", "smallest expense": that one entry, not the whole list or the total. */
+    @Test
+    fun firstLastAndSmallestEntry() {
+        listOf("sabse pehli entry", "oldest entry", "pehla kharcha kab hua tha").forEach {
+            val o = ask(it)
+            assertEquals(it, listOf("x4"), o.notes.listIds)
+            assertTrue(o.text, o.text.endsWith("Electricity, 350 PKR on 5 Oct."))
+        }
+        listOf("latest expense", "aakhri kharcha kya tha").forEach { assertEquals(it, "Last expense: Lunch, 200 PKR on 14 Nov.", ask(it).text) }
+        listOf("smallest expense", "sabse chota kharcha", "sab se kam kharcha kis pe hua").forEach { assertEquals(it, "Smallest expense: Tea, 5 PKR on 13 Nov.", ask(it).text) }
+        assertEquals("Last entry for petrol: Petrol, 60 PKR on 12 Nov.", ask("petrol aakhri baar kab dalwaya").text)
+        // Nothing named to rank, or a day or "first of all": no single entry.
+        listOf("kitna tha pichli baar?", "pehli baar mil rahe hain", "last time galat hua tha", "first time app use kar raha hoon").forEach {
+            val o = ask(it)
+            assertTrue(it, o.tools.isEmpty() && o.card.isBlank())
+        }
+        assertNull(ask("pehli baar mil rahe hain").reply)
+        assertEquals("Spent 995 PKR.", ask("sab se pehle ye batao kharcha kitna hua").text)
+        assertTrue(ask("first week ka kharcha").notes.listIds.size != 1)
+    }
+
+    /** "average kharcha", "roz ka average", "per entry average": the average, worked out from the records. */
+    @Test
+    fun averages() {
+        assertEquals("Average 165.83 PKR an entry, 24.27 PKR a day (995 PKR, 6 entries, 41 days).", ask("average kharcha kitna hai").text)
+        assertEquals("Average 165.83 PKR an entry (995 PKR, 6 entries, 41 days).", ask("per entry average kharcha").text)
+        listOf("roz ka average kharcha", "average expense per day").forEach { assertTrue(it, ask(it).text.startsWith("Average 24.27 PKR a day")) }
+        assertTrue(LocalAgent.run("اوسط روزانہ خرچہ", host, now)!!.text.startsWith("Average 24.27 PKR a day"))
+        assertTrue(ask("har mahine ka average kharcha").card.contains("Average a month"))
+    }
+
+    /** "transport ke ilawa", "bills chhor ke", "es me transport nikal ke": left out of the last look-up, its days kept. */
+    @Test
+    fun leftOutOfTheLastLookUp() {
+        val total = ask("total expense")
+        assertEquals("Spent 855 PKR without Transport.", ask("transport ke ilawa kitna hai", total.notes.filter, total.card).text)
+        assertEquals("Spent 645 PKR without Bills.", ask("bills chhor ke batao", total.notes.filter, total.card).text)
+        val month = ask("is mahine ka kharcha")
+        val then = ask("es me transport nikal k batao", month.notes.filter, month.card)
+        assertEquals("Spent 505 PKR without Transport this month.", then.text)
+        assertTrue(then.card, "Petrol" !in then.card)
+        val report = ask("shuru se aj tak expense report do")
+        assertEquals("Spent 645 PKR without Bills.", ask("es me bills nikal k batao", report.notes.filter, report.card).text)
+        // "mtlb detail" keeps yesterday.
+        val kal = ask("kal ka kharcha")
+        assertEquals("2026-11-13", ask("mtlb detail btao expense ki", kal.notes.filter, kal.card).used("show")?.optString("from"))
+        // A person left out is not that person's account: everyone else who owes, or no look-up.
+        assertTrue(ask("hamid ke ilawa sab ka hisab").tools.isEmpty())
+        val others = ask("hamid ke ilawa kis se lena hai")
+        assertEquals("4 people besides Hamid Akram owe you 42,600 PKR.", others.text)
+        assertTrue(others.card, "Hamid" !in others.card.substringAfter("\n"))
+        val owed = ask("kis kis se lena hai")
+        assertEquals(others.text, ask("hamid ke ilawa", owed.notes.filter, owed.card).text)
+        // A kind of entry with a thing left out, no question word: the rest.
+        assertEquals("Spent 490 PKR without Food.", ask("except food expenses").text)
+    }
+
+    /** Follow-ups stay on the answer before: the report for new days, the owing people's entries, a person's balance or loans. */
+    @Test
+    fun followUpsKeepWhatTheCardWasAbout() {
+        val profit = ask("profit kitna hua")
+        assertEquals("Profit 41,135 PKR this month.", ask("is mahine ka?", profit.notes.filter, profit.card).text)
+        val worth = ask("net worth kitna hai")
+        val worthDetail = ask("detail", worth.notes.filter, worth.card)
+        assertTrue(worthDetail.card.replace(",", "").contains("To get 72600") && worthDetail.text.startsWith("Net worth"))
+        val owed = ask("kis kis se lena hai")
+        val detail = ask("detail do", owed.notes.filter, owed.card)
+        assertTrue(detail.card, "Nargis" in detail.card && "Spent 995" !in detail.told)
+        assertEquals("You owe 2 people 4,000 PKR.", ask("aur dena kisko hai?", owed.notes.filter, owed.card).text)
+        val hamid = ask("hamid se kitne lene hain")
+        assertEquals("Nargis Salim Rashid owes you 40,000 PKR.", ask("aur nargis se?", hamid.notes.filter, hamid.text).text)
+        val hisab = ask("hamid ka hisab")
+        assertEquals("You gave Hamid Akram 50,000 PKR.", ask("sirf udhaar", hisab.notes.filter, hisab.card).text)
+        // Talk after a total stays talk.
+        val month = ask("is mahine ka kharcha kitna hai")
+        assertTrue(ask("kaam ho gaya", month.notes.filter, month.card).tools.isEmpty())
+    }
+
+    /** Everyday answers with the right figure: a rate of something not saved, goods sold, what was saved this month. */
+    @Test
+    fun everydayFiguresAreRight() {
+        listOf("dollar ka rate kya hai", "sone ka bhao kya hai").forEach { val o = ask(it); assertTrue("$it -> ${o.text}", o.text.startsWith("No rate is saved for") && "Bharai" !in o.text) }
+        assertEquals("Sold: 5,000 Pakki eent, 60,000 PKR.", ask("eent kitni bik gayi").text)
+        assertEquals("Saved 41,135 PKR this month (came in 64,700 PKR, went out 23,565 PKR).", ask("is mahine kitna bacha").text)
+        assertTrue(ask("kitna bacha").text.startsWith("Cash in hand"))
+        assertEquals("You gave Hamid Akram 50,000 PKR.", ask("hamid ko kitna udhaar diya").text)
     }
 }

@@ -31,17 +31,31 @@ object LocalAsk : LocalAgent.Reader {
         if (!bare && !(m.lookUp(who, p, prev != null) && m.asking(who, p, prev != null)))
             return if (m.question(who, p, prev != null)) LocalAgent.Reply(TALK) else null
         who.unsure?.let { (word, choices) -> return LocalAgent.Reply("Which ${cap(word)} do you mean: ${or(choices)}?") }
+        // "hamid ke ilawa kis se lena hai" (or "hamid ke ilawa" after who owes): everyone else who owes. "hamid ke ilawa sab ka
+        // hisab", "iske ilawa": no thing to leave out of a look-up here; never the person alone.
+        if (m.except && !p.what) {
+            val owing = Regex("""^To (get|give)\b""").find(s.lastShown.trimStart())?.groupValues?.get(1)
+            return if (who.names.isNotEmpty() && (m.aboutOwing() || owing != null)) owed(s, m, who.names, if (owing == "give") -1 else if (owing == "get") 1 else 0)
+                else LocalAgent.Reply(TALK)
+        }
+        // A follow-up that names no kind, thing or person stays on the answer before: the report ("is mahine ka?", "detail"
+        // after the profit or net worth card), a person's balance ("aur nargis se?"), a person's loans ("sirf udhaar").
+        val same = prev != null && m.followUp(p, Pick.of(prev)) && !p.what
+        val afterReport = same && p.types.isEmpty() && who.names.isEmpty() && s.lastShown.trimStart().let { it.startsWith("Profit and loss") || it.startsWith("Net worth:") }
+        val afterBalance = same && m.marker && p.types.isEmpty() && balanceSaid.containsMatchIn(s.lastShown)
+        val onPerson = same && m.marker && who.names.isEmpty() && !m.has("owe", "lene", "dene", "balance") && prev!!.optJSONArray("persons")?.length() == 1
         return when {
             // "pdf mat banao", "pdf kaise banate hain": no PDF, only a word on it.
             m.has("pdf") && s.words.any { it in notMade } -> LocalAgent.Reply(if (s.words.any { it in setOf("mat", "dont", "chahiye", "chaiye", "want") })
                 "Okay, no PDF." else "To make a PDF, say \"PDF bana do\", or tap ⋮ › Export PDF at the top.")
             m.has("pdf") -> pdf(s, m, p, prev)
-            m.has("rate") -> rate(s, p)
+            m.has("rate") -> rate(s, m, p)
             m.aboutAccounts(who) -> accounts(s, m, who.names)
             m.has("profit", "loss", "worth") || (m.has("report") && who.names.isEmpty()) -> report(s, m)
-            who.names.isNotEmpty() && m.aboutBalance(p, prev != null) -> balance(s, m, p, bare)
-            who.names.isEmpty() && m.aboutOwing() -> owed(s, m)
-            who.names.isEmpty() && m.aboutCash(p) -> cash(s)
+            afterReport -> report(s, m, Pick.of(prev!!))
+            who.names.isNotEmpty() && (m.aboutBalance(p, prev != null) || afterBalance) -> balance(s, m, p, bare)
+            who.names.isEmpty() && m.aboutOwing() && !onPerson -> owed(s, m)
+            who.names.isEmpty() && m.aboutCash(p) -> cash(s, p)
             else -> look(s, m, p, prev)
         }
     }
@@ -50,9 +64,14 @@ object LocalAsk : LocalAgent.Reader {
 
     /** Totals, lists, breakdowns: [AiAgent] totals for the figures, then show for the card. */
     private fun look(s: LocalAgent.Said, m: Msg, fresh: Pick, prev: JSONObject?): LocalAgent.Reply? {
-        val follow = prev != null && m.followUp(fresh)
-        val p = if (follow) Pick.of(prev!!).with(fresh) else fresh
+        val before = prev?.let { Pick.of(it) }
+        val follow = before != null && m.followUp(fresh, before)
+        if (m.except && fresh.what) return without(s, fresh, if (follow) before else null)
+        val p = if (follow) before!!.with(fresh) else fresh
         if (!p.what && p.persons.isEmpty() && fresh.unknown.isNotEmpty()) return LocalAgent.Reply("Nothing found for ${fresh.unknown.joinToString(" ") { cap(it) }}.")
+        // "kitna tha pichli baar?" names nothing to rank: talk (the AI answers it when there is one).
+        if (p.rank != null) return if (m.ranks(p)) ranked(s, p) else LocalAgent.Reply(TALK)
+        if (m.average && !m.monthly) return average(s, m, p)
         var view = m.view(p)
         // Nothing to look up ("kitna?" out of the blue): the chat's older rules answer.
         if (!follow && !p.any && view == "total" && !m.has("hisab", "batao", "dikhao", "total")) return null
@@ -66,7 +85,7 @@ object LocalAsk : LocalAgent.Reader {
         if (view == "total" && p.persons.isNotEmpty()) return LocalAgent.Reply(sentence(p, t, s))
         s.use("show", p.json().put("view", view))
         val said = when (view) {
-            "list", "count" -> "$n " + (if (n == 1) "entry" else "entries") + about(p) + period(p, s.now) + "."
+            "list", "count" -> "$n " + (if (n == 1) "entry" else "entries") + limit(p) + about(p) + period(p, s.now) + "."
             "highest" -> "Your biggest expenses" + period(p, s.now) + "."
             "by_month" -> "Month by month: " + low(sentence(p, t, s))
             "by_person" -> "By person: " + low(sentence(p, t, s))
@@ -74,6 +93,72 @@ object LocalAsk : LocalAgent.Reader {
             else -> sentence(p, t, s)
         }
         return LocalAgent.Reply(said)
+    }
+
+    /** "sabse pehli entry", "aakhri kharcha", "smallest expense", "top 3 expenses": the first, last, smallest or biggest entries themselves. */
+    private fun ranked(s: LocalAgent.Said, p: Pick): LocalAgent.Reply {
+        if (p.rank in setOf("lowest", "highest") && p.types.isEmpty() && !p.what && p.persons.isEmpty()) p.types = listOf("expense")
+        val f = AiAgent.filterOf(p.json(), s.now)
+        val found = Query.select(s.host.entries(), f)
+        if (found.isEmpty()) return LocalAgent.Reply(nothing(p, s.now))
+        val order = when (p.rank) {
+            "first" -> compareBy<Entry> { it.date }.thenBy { it.createdAt }
+            "lowest" -> compareBy<Entry> { it.amount }.thenByDescending { it.date }
+            "highest" -> compareByDescending<Entry> { it.amount }.thenByDescending { it.date }
+            else -> compareByDescending<Entry> { it.date }.thenByDescending { it.createdAt }
+        }
+        val shown = found.sortedWith(order).take(p.top.coerceAtLeast(1))
+        s.notes.card = Query.answer(shown, "list", f, s.host.currency)
+        s.notes.listIds = shown.map { it.id }
+        s.notes.filter = p.json().toString()
+        val word = when (p.rank) { "first" -> "first"; "lowest" -> "smallest"; "highest" -> "biggest"; else -> "last" }
+        val (one, many) = when (p.types) { listOf("expense") -> "expense" to "expenses"; listOf("sale") -> "sale" to "sales"; listOf("income") -> "income" to "income entries"; else -> "entry" to "entries" }
+        val e = shown.singleOrNull() ?: return LocalAgent.Reply("Your ${shown.size} $word $many" + about(p) + period(p, s.now) + ".")
+        return LocalAgent.Reply(cap(word) + " $one" + about(p) + period(p, s.now) + ": " + e.item.ifBlank { e.category.label } +
+            (if (e.person.isNotBlank() && p.persons.isEmpty()) " · " + e.person.trim() else "") + ", " + money(e.amount, s.host.currency) + " on " + SimpleDateFormat("d MMM", Locale.US).format(e.date) + ".")
+    }
+
+    /** "average kharcha", "roz ka average", "per entry average": the total over the entries, over the days (said, else since the first of them), or both. */
+    private fun average(s: LocalAgent.Said, m: Msg, p: Pick): LocalAgent.Reply {
+        if (p.types.isEmpty() && !p.what && p.persons.isEmpty()) p.types = listOf("expense")
+        val found = Query.select(s.host.entries(), AiAgent.filterOf(p.json(), s.now))
+        if (found.isEmpty()) return LocalAgent.Reply(nothing(p, s.now))
+        s.use("show", p.json().put("view", "total"))
+        val cur = s.host.currency
+        val total = found.sumOf { it.amount }
+        val first = p.from?.let(::parse) ?: cal(found.minOf { it.date })
+        val end = cal(minOf(p.to?.let(::parse)?.timeInMillis ?: s.now, s.now))
+        val days = (Math.round((end.timeInMillis - first.timeInMillis) / 86_400_000.0) + 1).coerceAtLeast(1)
+        fun each(n: Long) = money(Math.round(total / n * 100) / 100.0, cur)
+        val avg = when {
+            m.perDay -> each(days) + " a day"
+            m.perEntry -> each(found.size.toLong()) + " an entry"
+            else -> each(found.size.toLong()) + " an entry, " + each(days) + " a day"
+        }
+        return LocalAgent.Reply("Average $avg" + about(p) + period(p, s.now) + " (${money(total, cur)}, ${found.size} " + (if (found.size == 1) "entry" else "entries") +
+            ", $days " + (if (days == 1L) "day" else "days") + ").")
+    }
+
+    /**
+     * "transport ke ilawa kitna", "es me bills nikal ke batao": the look-up ([before] when it goes on from it) without the
+     * categories or things [fresh] names; the tools pick only what is in, so the records are picked here the same way.
+     */
+    private fun without(s: LocalAgent.Said, fresh: Pick, before: Pick?): LocalAgent.Reply {
+        val rest = Pick(fresh.types, persons = fresh.persons, from = fresh.from, to = fresh.to, last = fresh.last, min = fresh.min, max = fresh.max, span = fresh.span)
+        val p = before?.with(rest) ?: rest
+        // Categories are of expenses: "bills chhor ke" after the report is the expenses without bills.
+        if (p.types.isEmpty() && fresh.cats.isNotEmpty()) p.types = listOf("expense")
+        val f = AiAgent.filterOf(p.json(), s.now)
+        val out = Query.Filter(f.from, f.to, f.types, f.persons, f.cats, f.items, f.min, f.max, f.last, notItems = fresh.words, createdFrom = f.createdFrom,
+            notCats = fresh.cats.mapNotNull { n -> Cat.entries.firstOrNull { it.label.equals(n, true) } }.toSet())
+        val left = Query.select(s.host.entries(), out)
+        if (left.isEmpty()) return LocalAgent.Reply(nothing(p, s.now))
+        s.notes.card = Query.answer(left, "sum", out, s.host.currency)
+        // "detail" next goes on from what is left: the other categories.
+        if (fresh.words.isEmpty() && p.words.isEmpty()) p.cats = left.map { it.category.label }.distinct()
+        s.notes.filter = p.json().toString()
+        val head = if (left.all { it.type == Type.KHARCHA }) "Spent " else "Total "
+        return LocalAgent.Reply(head + money(left.sumOf { it.amount }, s.host.currency) + " without " + (fresh.cats + fresh.words.map(::cap)).joinToString(", ") + period(p, s.now) + ".")
     }
 
     /** The entries the last message saved, in words: "Petrol 60 PKR." */
@@ -122,15 +207,18 @@ object LocalAsk : LocalAgent.Reader {
         return LocalAgent.Reply(said.joinToString(". ") + ".")
     }
 
-    /** Who owes the owner, whom the owner owes, or both: a card of people with what is owed. */
-    private fun owed(s: LocalAgent.Said, m: Msg): LocalAgent.Reply {
+    /**
+     * Who owes the owner, whom the owner owes, or both: a card of people with what is owed. [leave]: people left out ("hamid ke
+     * ilawa"); [usual]: the side when the message says none (that of the card before).
+     */
+    private fun owed(s: LocalAgent.Said, m: Msg, leave: List<String> = emptyList(), usual: Int = 0): LocalAgent.Reply {
         val cur = s.host.currency
         val side = when {
             // "kis se lene hain" / "kis ne dene hain": they owe the owner; "kisko dene hain": the owner owes.
             m.has("lene") -> if (m.kisRole == "by") -1 else 1
             m.has("dene") -> if (m.kisRole == "by") 1 else -1
             m.has("owe") -> if (m.iOwe) -1 else 1
-            else -> 0
+            else -> usual
         }
         var rows = list(s.use("balances", JSONObject()).optJSONArray("people"))
         val book = m.book()
@@ -139,9 +227,10 @@ object LocalAsk : LocalAgent.Reader {
                 ?.optJSONArray("people")?.let { a -> (0 until a.length()).map { a.optString(it).trim().lowercase() } }.orEmpty()
             rows = rows.filter { it.optString("name").trim().lowercase() in members }
         }
+        rows = rows.filter { r -> leave.none { it.equals(r.optString("name").trim(), true) } }
         val get = rows.filter { it.optString("means") == "owes the owner" }
         val pay = rows - get.toSet()
-        val inBook = book?.let { " in $it" }.orEmpty()
+        val inBook = book?.let { " in $it" }.orEmpty() + if (leave.isEmpty()) "" else " besides " + leave.joinToString(", ")
         val shown = when (side) { 1 -> get; -1 -> pay; else -> get + pay }
         if (shown.isEmpty()) return LocalAgent.Reply(when (side) { 1 -> "Nobody$inBook owes you anything."; -1 -> "You owe nobody$inBook."; else -> "Every account$inBook is settled." })
         val all = s.host.entries()
@@ -155,6 +244,8 @@ object LocalAsk : LocalAgent.Reader {
         val more = if (shown.size > 30) "\n+${shown.size - 30} more" else ""
         val total = when (side) { 1 -> "To get " + sum(get); -1 -> "To give " + sum(pay); else -> listOfNotNull(get.takeIf { it.isNotEmpty() }?.let { "To get " + sum(it) }, pay.takeIf { it.isNotEmpty() }?.let { "To give " + sum(it) }).joinToString(" · ") }
         s.notes.card = (when (side) { 1 -> "To get"; -1 -> "To give"; else -> "Balances" }) + inBook + ":\n" + lines + more + "\nTotal: " + total
+        // "detail do" next: these people's entries.
+        s.notes.filter = Pick(persons = shown.map { it.optString("name") }).json().toString()
         fun people(n: Int) = if (n == 1) "1 person" else "$n people"
         return LocalAgent.Reply(when (side) {
             1 -> people(get.size) + inBook + (if (get.size == 1) " owes" else " owe") + " you " + sum(get) + "."
@@ -185,17 +276,18 @@ object LocalAsk : LocalAgent.Reader {
         })
     }
 
-    /** Profit or loss for the period, and net worth today: the report tool, shown as a card. */
-    private fun report(s: LocalAgent.Said, m: Msg): LocalAgent.Reply {
+    /** Profit or loss for the period, and net worth today: the report tool, shown as a card. [before]: the report this one goes on from (its days stay). */
+    private fun report(s: LocalAgent.Said, m: Msg, before: Pick? = null): LocalAgent.Reply {
         val cur = s.host.currency
-        val input = JSONObject().apply { m.from?.let { put("from", it) }; m.to?.let { put("to", it) } }
+        val days = if (before == null || m.from != null || m.all) Pick(from = m.from, to = m.to) else before
+        val input = JSONObject().apply { days.from?.let { put("from", it) }; days.to?.let { put("to", it) } }
         val r = s.use("report", input)
         val per = r.optJSONObject("period") ?: return LocalAgent.Reply("The report could not be made.")
         val now = r.optJSONObject("today") ?: JSONObject()
         fun v(o: JSONObject, k: String) = money(o.optDouble(k, 0.0), cur)
         val profit = per.has("profit")
         val pl = (if (profit) "Profit " else "Loss ") + v(per, if (profit) "profit" else "loss")
-        val within = period(Pick(from = m.from, to = m.to), s.now)
+        val within = period(days, s.now)
         val plLine = "Profit and loss, " + within.trim().ifBlank { "all time" } + ": $pl · Sales ${v(per, "sales")} · Other income ${v(per, "other_income")} · " +
             "Business costs ${v(per, "business_costs")} · Expenses ${v(per, "expenses")}"
         val worth = "Net worth ${v(now, "net_worth")} · Cash in hand ${v(now, "cash_in_hand")} · To get ${v(now, "to_get")} · Stock ${v(now, "stock_at_cost")} · " +
@@ -203,15 +295,20 @@ object LocalAsk : LocalAgent.Reader {
         val onlyWorth = m.has("worth") && !m.has("profit", "loss", "report")
         s.notes.card = when {
             onlyWorth -> "Net worth: $worth"
-            m.has("report") -> "$plLine\nToday: $worth"
+            m.has("report", "detail") -> "$plLine\nToday: $worth"
             else -> plLine
         }
         s.notes.filter = input.toString()
-        return LocalAgent.Reply(if (onlyWorth) "Net worth ${v(now, "net_worth")}." else "$pl$within.")
+        // "detail" after the net worth card: the whole report, still said as net worth.
+        val worthDetail = before != null && m.has("detail") && s.lastShown.trimStart().startsWith("Net worth:")
+        return LocalAgent.Reply(if (onlyWorth || worthDetail) "Net worth ${v(now, "net_worth")}." else "$pl$within.")
     }
 
     /** "Hamid ka rate kya hai", "kachi eent ka rate": the last rate saved for each work or thing, as the AI is told it. */
-    private fun rate(s: LocalAgent.Said, p: Pick): LocalAgent.Reply {
+    private fun rate(s: LocalAgent.Said, m: Msg, p: Pick): LocalAgent.Reply {
+        // "dollar ka rate", "gold rate": a thing nothing is saved for has no rate here (the AI may know the market's).
+        val other = p.unknown + p.talk.filter { t -> m.canon.getOrNull(m.words.indexOf(t) + 1) == "rate" }
+        if (p.words.isEmpty() && p.persons.isEmpty() && other.isNotEmpty()) return LocalAgent.Reply("No rate is saved for ${other.joinToString(" ") { cap(it) }}.")
         val found = s.host.entries().filter { e ->
             e.rate > 0 && (p.persons.isEmpty() || p.persons.any { it.equals(e.person.trim(), true) }) &&
                 (p.words.isEmpty() || p.words.any { e.item.replace(" ", "").contains(it.replace(" ", ""), true) })
@@ -225,9 +322,22 @@ object LocalAsk : LocalAgent.Reader {
         } + ".")
     }
 
-    /** "Cash kitna hai": money in hand, from the balances tool. */
-    private fun cash(s: LocalAgent.Said): LocalAgent.Reply =
-        LocalAgent.Reply("Cash in hand: " + money(s.use("balances", JSONObject()).optDouble("cash_in_hand", 0.0), s.host.currency) + ".")
+    /**
+     * "Cash kitna hai", "kitna bacha": money in hand, from the balances tool. With days ("is mahine kitna bacha"): what came in
+     * (sales, income) less what went out (business costs, expenses) in them, as the report counts it.
+     */
+    private fun cash(s: LocalAgent.Said, p: Pick): LocalAgent.Reply {
+        val cur = s.host.currency
+        if (p.from == null || s.words.none { it.startsWith("bach") || it == "left" })
+            return LocalAgent.Reply("Cash in hand: " + money(s.use("balances", JSONObject()).optDouble("cash_in_hand", 0.0), cur) + ".")
+        val days = Pick(from = p.from, to = p.to)
+        val per = s.use("report", days.json()).optJSONObject("period") ?: return LocalAgent.Reply("The report could not be made.")
+        val came = per.optDouble("sales", 0.0) + per.optDouble("other_income", 0.0)
+        val went = per.optDouble("business_costs", 0.0) + per.optDouble("expenses", 0.0)
+        if (came == 0.0 && went == 0.0) return LocalAgent.Reply(nothing(days, s.now))
+        val left = if (came >= went) "Saved " + money(came - went, cur) else "Spent " + money(went - came, cur) + " more than came in"
+        return LocalAgent.Reply(left + period(days, s.now) + " (came in ${money(came, cur)}, went out ${money(went, cur)}).")
+    }
 
     /** A PDF of what was asked (or of the last look-up) to share. */
     /** Words that say no PDF is wanted now: "mat", "nahi chahiye", a how-to or what-is question, "khul nahi raha". */
@@ -289,9 +399,22 @@ object LocalAsk : LocalAgent.Reader {
         val subject = (p.persons + p.cats + p.words.map(::cap) + p.types.mapNotNull { nouns[it] }).joinToString(", ")
         val kindOnly = p.persons.isEmpty() && p.cats.isEmpty() && p.words.isEmpty()
         return when {
-            subject.isBlank() -> "No entries" + period(p, now) + "."
-            kindOnly -> "No $subject" + period(p, now) + "."
-            else -> "No entries for $subject" + period(p, now) + "."
+            subject.isBlank() -> "No entries" + limit(p) + period(p, now) + "."
+            kindOnly -> "No $subject" + limit(p) + period(p, now) + "."
+            else -> "No entries" + limit(p) + " for $subject" + period(p, now) + "."
+        }
+    }
+
+    /** The amounts a look-up is narrowed to ("500 se zyada": " of 500 or more"), "" when none. */
+    private fun limit(p: Pick): String {
+        val a = p.min
+        val b = p.max
+        return when {
+            a != null && a == b -> " of " + num(a)
+            a != null && b != null -> " of " + num(a) + " to " + num(b)
+            a != null -> " of " + num(a) + " or more"
+            b != null -> " of " + num(b) + " or less"
+            else -> ""
         }
     }
 
@@ -350,7 +473,9 @@ object LocalAsk : LocalAgent.Reader {
         /** Words that name nothing to look up ("garmi", "piyoge"): talk. */
         var talk: List<String> = emptyList(),
         /** The categories are only guessed from a word ("aata": flour), no account or saved thing is named. */
-        var guess: Boolean = false
+        var guess: Boolean = false,
+        /** The entries themselves, ranked: "first", "latest", "lowest" or "highest" ([top] of them, one when 0). */
+        var rank: String? = null, var top: Int = 0
     ) {
         val what get() = cats.isNotEmpty() || words.isNotEmpty()
         val any get() = types.isNotEmpty() || what || persons.isNotEmpty() || span || last > 0 || min != null || max != null || minutes != null
@@ -384,6 +509,8 @@ object LocalAsk : LocalAgent.Reader {
             if (n.last > 0) r.last = n.last
             if (n.min != null) r.min = n.min
             if (n.max != null) r.max = n.max
+            r.rank = n.rank
+            r.top = n.top
             return r
         }
 
@@ -466,6 +593,11 @@ object LocalAsk : LocalAgent.Reader {
                 else -> c
             }
         } }
+        /** "500 se zyada", "sab se bara"; "100 se kam", "sabse chota" (not spelling targets: "chutti" is no "choti"). */
+        private val bigger = setOf("zyada", "ziada", "zayada", "ziyada", "jyada", "upar", "uper", "oper", "above", "over", "more", "greater", "bara", "bari",
+            "bade", "badi", "bada", "bare", "barra", "baray", "mehnga", "mehngi", "mehnge")
+        private val smaller = setOf("kam", "neeche", "niche", "nichay", "below", "under", "less", "chota", "choti", "chote", "chhota", "chhoti", "chhote",
+            "sasta", "sasti", "saste")
         /** Positions read as a day, a filter or "last N". */
         val used = mutableSetOf<Int>()
         var from: String? = null
@@ -474,6 +606,11 @@ object LocalAsk : LocalAgent.Reader {
         var last = 0
         var min: Double? = null
         var max: Double? = null
+        /** "sabse pehli", "aakhri kharcha", "smallest", "top 3": the entries ranked, and how many ([Pick.rank], [Pick.top]). */
+        var rank: String? = null
+        var top = 0
+        /** "ke ilawa", "nikal ke", "chhor ke", "except": the things named are left out, not looked up. */
+        var except = false
 
         init {
             readDays()
@@ -524,6 +661,12 @@ object LocalAsk : LocalAgent.Reader {
         val highest = has("highest") || Regex("""\bsab\s*se\s+(?:bara|bada|barra|bari|badi|mehnga|mehngi|zyada|ziada)\b""").containsMatchIn(raw)
         /** "I owe", "do I owe": the owner pays. */
         val iOwe = Regex("""\b(?:i|we)\s+(?:still\s+)?owe\b|\bdo\s+(?:i|we)\s+owe\b""").containsMatchIn(raw)
+        /** "average kharcha", "roz ka average", "per entry average". */
+        val average = has("average") || (has("roz") && !has("list", "entries", "detail"))
+        val perDay = has("roz") || (has("har") && has("din"))
+        val perEntry = has("har") && has("entries")
+        /** "es me", "isme", "mtlb": about what was just shown. */
+        val inIt = Regex("""\b(?:is|es|iss|ess|in)\s+(?:mein|me|main|mai|men)\b|\b(?:isme|ismein|esme|esmein|inme|inmein|mtlb|matlab|matlb|yani|yaani)\b""").containsMatchIn(raw)
 
         /** A question (or a look-up) rather than a new entry or a change. */
         fun asking(who: Who, p: Pick, prev: Boolean): Boolean {
@@ -534,13 +677,19 @@ object LocalAsk : LocalAgent.Reader {
             val q = has("kitna", "kaun", "kis", "kahan", "kab", "which") || (has("how") && has("much", "many"))
             val weak = has("what", "kya") && (p.any || who.names.isNotEmpty() || book() != null)
             val show = has("dikhao", "batao", "list", "detail", "hisab", "report", "balance", "pdf", "entries", "kholo", "total", "owe", "lene", "dene",
-                "profit", "loss", "worth", "count", "rate") || highest || monthly || byPerson || byItem || (has("khata") && who.names.isNotEmpty())
+                "profit", "loss", "worth", "count", "rate") || highest || monthly || byPerson || byItem || average || ranks(p) ||
+                (has("khata") && who.names.isNotEmpty())
+            // "500 se zyada ke kharche", "pichle 3 kharche", "except food expenses": a kind of entry with a filter, no amount of its own.
+            val filtered = (p.min != null || p.max != null || p.last > 0 || except) && (p.types.isNotEmpty() || has("entries"))
             // "kharcha aaj", "aur kal ka": a subject with nothing else said ("chai piyoge", "kal se kharcha kam karunga" are talk).
-            return q || weak || show || asked || (mentions(who, p) && only) ||
-                (prev && only && (marker || words.size <= 3) && (subject(p) || p.span || who.names.isNotEmpty()) && !verb)
+            return q || weak || show || asked || (mentions(who, p) && only) || (filtered && only && !verb) ||
+                (prev && only && (marker || words.size <= 3) && (subject(p) || (marker && p.types.isNotEmpty()) || p.span || who.names.isNotEmpty()) && !verb)
         }
 
         private fun subject(p: Pick) = has("kharcha", "income", "sale") || p.what
+
+        /** "aakhri kharcha", "sabse pehli entry": entries of a kind, a thing or a person ranked ("pehli baar mil rahe hain" ranks nothing). */
+        fun ranks(p: Pick) = p.rank != null && (p.types.isNotEmpty() || p.what || p.persons.isNotEmpty() || has("entries"))
 
         /** A thing or a day said with no money done to it ("kharcha aaj", "kal school band hai", "kal family ke sath dinner hai"). */
         private fun mentions(who: Who, p: Pick) = (subject(p) || p.talk.any { runCatching { Parser.guessCategory(it) }.getOrNull() != null }) &&
@@ -553,14 +702,18 @@ object LocalAsk : LocalAgent.Reader {
         fun question(who: Who, p: Pick, prev: Boolean) =
             asking(who, p, prev) || (!command && amounts.isEmpty() && (s.raw.trim().let { it.endsWith("?") || it.endsWith("؟") } || mentions(who, p)))
 
-        /** A follow-up of the last look-up: short, or "aur …", "sirf …", "what about …". */
-        fun followUp(fresh: Pick) = marker || words.size <= 4 || !(fresh.types.isNotEmpty() || fresh.what || fresh.persons.isNotEmpty())
+        /**
+         * A follow-up of the last look-up ([before]): short, or "aur …", "sirf …", "what about …", "es me …", something left out of it
+         * ("transport ke ilawa kitna hai"), or its detail ("mtlb detail btao expense ki"); its days stay unless new ones are said.
+         */
+        fun followUp(fresh: Pick, before: Pick) = marker || inIt || words.size <= 4 || !(fresh.types.isNotEmpty() || fresh.what || fresh.persons.isNotEmpty()) ||
+            (!fresh.span && fresh.persons.isEmpty() && ((except && fresh.types.isEmpty()) || (has("detail") && !fresh.what && before.types.containsAll(fresh.types))))
 
         /** About what a person owes or is owed, rather than one kind of their entries. */
         fun aboutBalance(p: Pick, prev: Boolean): Boolean {
             if (has("balance", "lene", "dene", "owe")) return true
             if (prev && marker) return false
-            if (has("hisab", "khata", "kholo")) return true
+            if (has("hisab", "khata", "kholo") || (has("udhaar") && !has("diye", "liye", "mile"))) return true
             return p.types.isEmpty() && !p.what && !p.span && p.last == 0 && p.min == null && p.max == null &&
                 !has("list", "entries", "detail", "monthly", "highest", "count", "kahan", "category", "cheez", "wise", "har", "dikhao")
         }
@@ -592,7 +745,7 @@ object LocalAsk : LocalAgent.Reader {
                 // The money it asks about: not the asking word itself ("total bakwas hai", "oldest entry").
                 val about = has("kharcha", "income", "sale", "cash", "paise", "udhaar", "kharida", "diye", "mile", "liye", "dali", "laga", "kaam", "maal",
                     "profit", "loss", "worth", "hisab", "khata", "balance", "owe", "lene", "dene") || book() != null || p.types.isNotEmpty()
-                return (clear && (about || p.words.isNotEmpty() || who.names.isNotEmpty() || named || p.last > 0 || p.min != null || p.max != null)) || (wh && about)
+                return (clear && (about || p.words.isNotEmpty() || who.names.isNotEmpty() || named || p.last > 0 || ranks(p) || p.min != null || p.max != null)) || (wh && about)
             }
             // "kiraya dena hai kal", "fees deni hai": a payment still to make, not who owes what.
             if (has("lene", "dene") && p.what && who.names.isEmpty() && book() == null && !ask && !q) return false
@@ -600,7 +753,7 @@ object LocalAsk : LocalAgent.Reader {
             // With nothing picked, "hisab" or "total" is a look-up as a short request ("sab ka hisab", "net worth kya hai"), not in a
             // sentence ("sab ka apna hisab hota hai").
             val request = ask || q || has("kya", "what") || s.raw.trim().endsWith("?") || words.size <= 3
-            return (prev && only && (p.any || who.names.isNotEmpty() || money || ask || q)) || p.types.isNotEmpty() || thing || p.last > 0 ||
+            return (prev && only && (p.any || who.names.isNotEmpty() || money || ask || q)) || p.types.isNotEmpty() || thing || p.last > 0 || ranks(p) ||
                 p.min != null || p.max != null || (who.names.isNotEmpty() && (money || ask)) || (money && (p.span || (only && request))) ||
                 (ask && only && (p.span || (has("sab") && has("dikhao", "kholo"))))
         }
@@ -632,7 +785,7 @@ object LocalAsk : LocalAgent.Reader {
 
         /** The look-up the message asks for, by its words. */
         fun pick(who: Who): Pick {
-            val p = Pick(persons = who.names, from = from, to = to, last = last, min = min, max = max, span = from != null || all)
+            val p = Pick(persons = who.names, from = from, to = to, last = last, min = min, max = max, span = from != null || all, rank = rank, top = top)
             val amountAsked = has("kitna", "batao", "dikhao", "kholo", "list", "total") || (has("how") && has("much", "many"))
             // Things and categories: the free words, side by side ("kachi eent") as one name.
             val free = words.indices.filter { it !in used && it !in who.at && !vocab(it) && !words[it].first().isDigit() }
@@ -693,6 +846,8 @@ object LocalAsk : LocalAgent.Reader {
                 has("liye") && role == "from" -> t += "received_back"
                 has("diye") && name == null && role == "" -> t += "lent"
             }
+            // "sirf udhaar": the loans either way.
+            if (t.isEmpty() && loan && !p.what) t += listOf("lent", "borrowed")
             if (t.isEmpty()) {
                 if (has("kharcha", "laga")) t += "expense"
                 if (has("income")) t += "income"
@@ -731,7 +886,7 @@ object LocalAsk : LocalAgent.Reader {
                 has("count", "baar") || ((has("kitna") || (has("how") && has("many"))) && has("entries")) -> "count"
                 has("detail") -> "breakdown"
                 (has("list", "entries", "dikhao", "kholo", "khata") && !howMuch) || has("kab") -> "list"
-                (p.last > 0 || (p.min != null && p.min == p.max)) && !howMuch -> "list"
+                (p.last > 0 || p.min != null || p.max != null) && !howMuch -> "list"
                 has("hisab") && !howMuch -> if (p.from != null && p.from == p.to) "list" else "breakdown"
                 else -> "total"
             }
@@ -880,8 +1035,6 @@ object LocalAsk : LocalAgent.Reader {
 
         /** "500 se zyada", "under 100", "1000 wali", "last 5 entries", "akhri entry". */
         private fun readFilters() {
-            val bigger = setOf("zyada", "ziada", "zayada", "ziyada", "jyada", "upar", "uper", "oper", "above", "over", "more", "greater", "bara", "bari", "bade", "badi")
-            val smaller = setOf("kam", "neeche", "niche", "nichay", "below", "under", "less", "chota", "choti", "chote", "chhoti")
             val joint = setOf("se", "sy", "say", "sey", "than", "ke", "ka", "ki")
             for (i in words.indices) {
                 if (i in used) continue
@@ -898,18 +1051,68 @@ object LocalAsk : LocalAgent.Reader {
                     before in setOf("above", "over", "than") && words.getOrNull(i - 2) != "less" -> { min = n; mark(i - 1, i, if (before == "than") i - 2 else i) }
                     before in setOf("below", "under") || (before == "than" && words.getOrNull(i - 2) == "less") -> { max = n; mark(i - 1, i, if (before == "than") i - 2 else i) }
                     canon.getOrNull(i - 1) == "pichla" && n >= 1 && n <= 500 && n == Math.floor(n) -> { last = n.toInt(); mark(i - 1, i) }
+                    // "find the 300 entry": one entry of that amount; "5 entries", "3 entry": that many.
+                    canon.getOrNull(i + 1) == "entries" && n > 20 && words[i + 1] !in plural -> { min = n; max = n; mark(i) }
                     canon.getOrNull(i + 1) == "entries" && n >= 1 && n <= 500 && n == Math.floor(n) -> { last = n.toInt(); mark(i) }
                 }
+            }
+            readRank()
+            // "transport ke ilawa", "bills nikal ke", "petrol chhor kar", "except food".
+            for (i in words.indices) when {
+                words[i] in apart -> { except = true; mark(i) }
+                words[i] in leaving && words.getOrNull(i + 1) in having -> { except = true; mark(i, i + 1) }
             }
             if (last == 0) canon.indices.firstOrNull { it !in used && canon[it] == "pichla" && canon.getOrNull(it + 1) == "entries" }?.let { last = 1; mark(it) }
             // "hamid ko 500 kab diye the", "500 kis ko diye": a question about that amount, not a new entry.
             val left = words.indices.filter { it !in used && words[it].first().isDigit() }
             if (has("kab", "kis", "kaun", "kahan", "which") && left.size == 1 && min == null && max == null) words[left[0]].replace(",", "").toDoubleOrNull()?.let { min = it; max = it; mark(left[0]) }
         }
+
+        /**
+         * "sabse pehli entry", "pehla kharcha", "aakhri kharcha", "aakhri baar", "sabse chota", "smallest", "top 3", "3 sab se bare":
+         * the entries ranked, a number beside it how many. "Sab se bara" without one stays the highest view (the five biggest).
+         */
+        private fun readRank() {
+            for (i in words.indices) {
+                if (i in used) continue
+                // "sab se X", "sabse X": X ranks.
+                val at = when {
+                    canon[i] != "sab" -> i
+                    words.getOrNull(i + 1) in setOf("se", "sy", "say", "sey") -> i + 2
+                    words[i] in setOf("sabse", "sbse") -> i + 1
+                    else -> i
+                }
+                val sabse = at > i
+                val w = words.getOrNull(at) ?: continue
+                // One entry or time named next ("pichle kharche" are the earlier ones, "purani entries" the old ones).
+                val one = canon.getOrNull(at + 1) in setOf("kharcha", "income", "sale", "entries", "kaam", "baar") && words.getOrNull(at + 1) !in plural
+                val r = when {
+                    canon[at] == "highest" || (sabse && w in bigger) -> "highest"
+                    w in setOf("smallest", "lowest", "least", "minimum", "cheapest") || (sabse && w in smaller) -> "lowest"
+                    // "first week", "sab se pehle ye batao", "pehle kharcha batao": a day or "first of all", not the first entry.
+                    (w in setOf("first", "oldest", "earliest") && canon.getOrNull(at + 1) !in units) ||
+                        (one && (w in setOf("pehla", "pehli", "pahla", "pahli") || (sabse && w in early))) -> "first"
+                    // "aakhri kharcha", "last expense", "pichli baar": the newest one.
+                    canon[at] == "pichla" && !sabse && one -> "latest"
+                    else -> null
+                } ?: continue
+                val n = listOf(i - 1, at + 1).firstOrNull { j -> j !in used && words.getOrNull(j)?.toIntOrNull()?.let { it in 1..50 } == true }
+                if (r == "highest" && n == null) continue
+                rank = r
+                top = n?.let { words[it].toInt() } ?: 1
+                (i..at).forEach { mark(it) }
+                n?.let { mark(it) }
+                if (canon.getOrNull(at + 1) == "baar") mark(at + 1)
+                return
+            }
+        }
     }
 
     /** With no AI, the answer to talk that asks something not in the books ("hamid kab aayega", "eid kab hai"). */
     private const val TALK = "I can only answer about your accounts, like \"aaj ka kharcha\" or \"kis se lena hai\"."
+
+    /** The words of [balance] and [owed]: the last answer was what someone owes. */
+    private val balanceSaid = Regex("""\bowes? you\b|\bYou owe\b|\bwill pay you\b|\bYou will pay\b|'s account is settled|^To (?:get|give):""")
 
     // ---------------------------------------------------------------- words
 
@@ -957,7 +1160,8 @@ object LocalAsk : LocalAgent.Reader {
         v("laga", "lga", "lagay", "lage", "lagy", "lgy", "lagi", "lgi", "lagaya", "lagaye", "lgaya", "lagae", "laggay")
         v("income", "aamdani", "amdani", "aamdni", "amdni", "aamadni", "kamai", "kamaai", "kamayi", "earning", "earnings", "earned", "earn", "kamaya",
             "kamaye", "kamaaya", "incom", "inc")
-        v("sale", "sales", "sell", "sold", "selling", "bikri", "bechi", "becha", "beche", "bechay", "bika", "biki", "farokht")
+        v("sale", "sales", "sell", "sold", "selling", "bikri", "bechi", "becha", "beche", "bechay", "bika", "biki", "farokht",
+            "bik", "bikti", "bikta", "bikte", "bikin")
         v("kaam", "work", "worked", "kaaam")
         v("bana", "bani", "banai", "banayi", "banaye", "bane", "banaya", "banaai", "made", "make", "tayyar", "tayar", "tiyar", "produced")
         v("dali", "daali", "dala", "daala", "dalwai", "dalwaya", "dalvai", "daalin", "dalin")
@@ -981,6 +1185,8 @@ object LocalAsk : LocalAgent.Reader {
         v("har", "every", "each", "per")
         v("highest", "biggest", "largest", "max", "maximum", "most", "top")
         v("count", "ginti", "tadad")
+        v("average", "avg", "avrage", "averge", "avarage", "averag", "ausat", "ausatan", "osat", "awsat", "aosat")
+        v("roz", "rozana", "rozaana", "daily")
         v("baar", "bar", "dafa", "dafaa", "martaba", "times")
         v("total", "kul", "sum", "totl", "totel")
         v("maal", "mal", "goods")
@@ -1040,6 +1246,18 @@ object LocalAsk : LocalAgent.Reader {
         c("Production", "production")
         c("Fees & Govt", "govt", "government", "tax", "taxes")
     }
+
+    /** "Sab se pehli", "sabse purani": the first. */
+    private val early = setOf("pehla", "pehli", "pehle", "pahla", "pahli", "pehlay", "purana", "purani", "purane")
+    /** Many of a kind ("pichle kharche": the earlier ones, not the last one). */
+    private val plural = setOf("kharche", "kharchay", "kharchey", "kharchy", "kharchon", "expenses", "entries", "enteries", "entrys", "records", "transactions",
+        "sales", "incomes")
+    /** "Ke ilawa", "ke siwa", "except", "without": what follows or comes before is left out. */
+    private val apart = setOf("ilawa", "alawa", "elawa", "illawa", "ilawah", "alawah", "siwa", "siwaa", "siwae", "siwaye", "siva", "sivay", "siwai",
+        "except", "excluding", "without", "bina", "baghair", "bagair", "begair")
+    /** "Nikal ke", "chhor kar", "hata ke": having taken it out. */
+    private val leaving = setOf("nikal", "nikaal", "nikl", "chhor", "chor", "chhod", "chod", "chorh", "chhorh", "hata", "hatta")
+    private val having = setOf("k", "ke", "kay", "ky", "kr", "kar", "karke", "krke")
 
     private val books = mapOf("staff" to Sides.STAFF, "customers" to Sides.CUSTOMERS, "suppliers" to Sides.SUPPLIERS, "people" to Sides.PEOPLE)
     private val units = setOf("din", "hafta", "mahina", "saal")

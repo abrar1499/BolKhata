@@ -833,7 +833,8 @@ object AiAgent {
     /** The saved entries a tool's filter picks, newest first. */
     private fun pick(o: JSONObject, host: Host, now: Long): List<Entry> = Query.select(host.entries(), filterOf(o, now)).sortedByDescending { it.date }
 
-    private fun filterOf(o: JSONObject, now: Long): Query.Filter {
+    /** The records filter a tool's picking fields mean ([LocalAsk] ranks and leaves out entries with it). */
+    fun filterOf(o: JSONObject, now: Long): Query.Filter {
         fun day(key: String, end: Boolean) = runCatching { dayFmt.parse(o.optString(key).trim())!!.time + if (end) 86_400_000L - 1 else 0 }.getOrNull()
         fun amount(key: String) = if (o.has(key)) o.optDouble(key).takeIf { !it.isNaN() } else null
         return Query.Filter(
