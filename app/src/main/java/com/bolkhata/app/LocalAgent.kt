@@ -42,18 +42,23 @@ object LocalAgent {
         val words: List<String> = lower.split(Regex("""[^\p{L}\p{N}.]+""")).map { it.trim('.') }.filter { it.isNotBlank() }
         /** The tools used so far for this message, in order. */
         val calls = mutableListOf<Pair<String, JSONObject>>()
+        /** True once a tool changed what is saved or the app itself (a change, a delete, an account, a setting). */
+        var acted = false
+            private set
 
-        /** This message read as [text] instead (the earlier message with the answer to the app's question in it); its tools count here. */
-        fun again(text: String): Said = Said(text, text, AiAgent.counted(text), host, now, previous, justSaved, "", recent, notes) { name, input, out ->
+        private fun used(name: String, input: JSONObject, out: String) {
             calls += name to input
+            if (name in changing && !runCatching { JSONObject(out).has("error") }.getOrDefault(false)) acted = true
             onTool(name, input, out)
         }
+
+        /** This message read as [text] instead (the earlier message with the answer to the app's question in it); its tools count here. */
+        fun again(text: String): Said = Said(text, text, AiAgent.counted(text), host, now, previous, justSaved, "", recent, notes, ::used)
 
         /** Uses one tool on the books, as the AI would. Its result as JSON; an "error" key when the tool refused. */
         fun use(name: String, input: JSONObject): JSONObject {
             val out = runCatching { AiAgent.use(name, input, host, now, notes) }.getOrElse { JSONObject().put("error", it.message ?: "failed").toString() }
-            calls += name to input
-            onTool(name, input, out)
+            used(name, input, out)
             return runCatching { JSONObject(out) }.getOrElse { JSONObject().put("text", out) }
         }
     }
@@ -130,11 +135,28 @@ object LocalAgent {
             val onlySaved = notes.added.isNotEmpty() && notes.skipped == 0 && s.calls.all { it.first == "add_entries" } && '?' !in reply.text
             return@runCatching AiAgent.Answer(
                 if (onlySaved) "" else AiAgent.roman(reply.text), notes.added.toList(), notes.card, notes.listIds, notes.filter,
-                ask = reply.ask.ifBlank { notes.ask }
+                ask = reply.ask.ifBlank { notes.ask }, acted = s.acted
             )
         }
         null
     }.getOrNull()
+
+    /** The tools that change what is saved or the app itself; the others only look. */
+    private val changing = setOf("update_entries", "delete_entries", "restore_entries", "put_in_account", "add_account", "rename_person", "app_setting", "make_pdf")
+    private val hello = setOf("Good, you?", "Hi! How can I help?", "Great! How can I help?")
+
+    /**
+     * True when the AI should answer instead of [mine], the app's own answer to [said]: the app's sentences are English, so talk
+     * and a total in words come from the AI in the person's own language, as does a search that found nothing. Never once the
+     * app saved, changed or deleted something: that is done, and a second reader would do it again on the next entry.
+     */
+    fun weak(mine: AiAgent.Answer, said: String, roman: String): Boolean {
+        if (mine.added.isNotEmpty() || mine.acted) return false
+        val shown = mine.card.ifBlank { mine.text }
+        val talk = NativeChatEngine.isSmallTalk(roman) && roman.trim().split(Regex("""\s+""")).size <= 4
+        val foreign = mine.card.isBlank() && mine.ask.isBlank() && !talk
+        return foreign || shown.startsWith("Nothing found") || (shown in hello && said.trim().split(Regex("""\s+""")).size > 3)
+    }
 }
 
 /** Greetings, "kaise ho", thanks, "acha": a short friendly answer, nothing saved. */

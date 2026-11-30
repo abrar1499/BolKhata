@@ -38,6 +38,7 @@ class AiEvalTest {
         )
         /** What was there before the first message (a case may add its own entries first). */
         var baseIds = entries.map { it.id }.toSet()
+        var start = entries
         val trashed = mutableSetOf<String>()
         var bin = listOf<Entry>()
         /** The entries the app's Delete button was shown for. */
@@ -72,7 +73,13 @@ class AiEvalTest {
     /** What a case did: the books after it, each turn's answer, and the tools the AI used. */
     private inner class Outcome(val world: World, val answers: List<AiAgent.Answer?>, val trace: List<String>, val errors: List<String>,
         /** How long the AI took over each message, in seconds (messages the app did alone are not in it). */
-        val seconds: List<Double> = emptyList()) {
+        val seconds: List<Double> = emptyList(),
+        /** Per message: the app's own assistant gave nothing or a weak answer, so the chat hands it to the AI. */
+        val handed: List<Boolean> = emptyList(),
+        /** Run with no AI (the app's own assistant only). */
+        val local: Boolean = false,
+        /** The messages, as typed. */
+        val said: List<String> = emptyList()) {
         val last get() = answers.last()
         val added get() = world.added
         fun has(type: Type? = null, person: String = "", amount: Double? = null, item: String = "", cat: Cat? = null, qty: Double? = null, list: List<Entry> = added) =
@@ -92,12 +99,14 @@ class AiEvalTest {
 
     private fun dayOf(ms: Long) = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(ms))
 
-    private inner class Case(val name: String, val turns: List<Turn>, val prepare: World.() -> Unit = {}, val check: Outcome.() -> List<Pair<String, Boolean>>)
+    /** [route]: run the way the chat does (the app's own assistant first for Roman Urdu, Urdu and Hindi, the AI when it is weak). */
+    private inner class Case(val name: String, val turns: List<Turn>, val prepare: World.() -> Unit = {}, val route: Boolean = false,
+        val check: Outcome.() -> List<Pair<String, Boolean>>)
 
     private fun case(name: String, vararg said: String, prepare: World.() -> Unit = {}, check: Outcome.() -> List<Pair<String, Boolean>>) =
-        Case(name, said.map { Turn(it) }, prepare, check)
+        Case(name, said.map { Turn(it) }, prepare, check = check)
     private fun voice(name: String, vararg said: String, check: Outcome.() -> List<Pair<String, Boolean>>) =
-        Case(name, said.map { Turn(it, spoken = true) }, {}, check)
+        Case(name, said.map { Turn(it, spoken = true) }, {}, check = check)
 
     private val urduOrHindi = Regex("""[؀-ۿऀ-ॿ]""")
 
@@ -297,7 +306,8 @@ class AiEvalTest {
      * [local]: the app's own assistant (LocalAgent) answers instead of the AI.
      */
     private fun run(c: Case, local: Boolean = false): Outcome {
-        val world = World().apply(c.prepare).apply { baseIds = entries.map { it.id }.toSet() }
+        val world = World().apply(c.prepare).apply { baseIds = entries.map { it.id }.toSet(); start = entries }
+        val handed = mutableListOf<Boolean>()
         val trace = mutableListOf<String>()
         val errors = mutableListOf<String>()
         val history = mutableListOf<Pair<Boolean, String>>()
@@ -329,9 +339,20 @@ class AiEvalTest {
                 onTool = { name, input, result -> trace += "$name $input -> " + result.take(260) })
             // An overloaded or rate-limited moment is tried once more.
             val began = System.nanoTime()
-            var a = if (local) LocalAgent.run(turn.said, world.host, roman = roman, previous = picked, justSaved = justSaved, lastShown = lastShown, recent = recent,
-                    onTool = { name, input, result -> trace += "$name $input -> " + result.take(260) })
-                else ask()?.also { seconds += (System.nanoTime() - began) / 1e9 } ?: run { Thread.sleep(4000); ask() }
+            fun mine() = LocalAgent.run(turn.said, world.host, roman = roman, previous = picked, justSaved = justSaved, lastShown = lastShown, recent = recent,
+                onTool = { name, input, result -> trace += "$name $input -> " + result.take(260) })
+            fun ai() = ask()?.also { seconds += (System.nanoTime() - began) / 1e9 } ?: run { Thread.sleep(4000); ask() }
+            // As the chat routes it (see MainActivity): Roman Urdu, Urdu, Hindi and short greetings go to the app's own assistant first.
+            val appFirst = local || !c.route || Normalizer.localTongue(turn.said, roman) ||
+                (NativeChatEngine.isSmallTalk(roman) && roman.trim().split(Regex("""\s+""")).size <= 4)
+            var gave = false
+            var a = when {
+                local -> mine()
+                !c.route -> ai()
+                appFirst -> mine().let { m -> if (m == null || LocalAgent.weak(m, turn.said, roman)) { gave = true; trace += "handed to the AI"; ai() ?: m } else m }
+                else -> ai() ?: mine()
+            }
+            handed += if (local) a == null || LocalAgent.weak(a, turn.said, roman) else !appFirst || gave
             // The app's own assistant asks the rate with the last one filled in on its card: Save there keeps it ("ok").
             val rateAsked = a?.text.orEmpty()
             if (local && Regex("""What rate for .+ \(last .+\)\?""").matches(rateAsked)) {
@@ -339,7 +360,8 @@ class AiEvalTest {
                 a = LocalAgent.run("ok", world.host, roman = "ok", previous = picked, justSaved = justSaved, lastShown = rateAsked, recent = then,
                     onTool = { name, input, result -> trace += "$name $input -> " + result.take(260) })
             }
-            if (a == null) errors += if (local) "the app's own assistant did not understand" else Ai.lastError
+            // A corpus case may be one the app's own assistant leaves to the AI: with no AI that is no error (see [corpusChecks]).
+            if (a == null && !(local && c.route)) errors += if (local) "the app's own assistant did not understand" else Ai.lastError
             history += true to turn.said
             history += false to (a?.card?.ifBlank { a.text } ?: "")
             picked = a?.filter.orEmpty()
@@ -348,7 +370,7 @@ class AiEvalTest {
             trace += "reply: " + (a?.text ?: "(no answer)") + (if (a?.card.isNullOrBlank()) "" else " | card: " + a!!.card.take(160).replace("\n", " / ")) + (if (a?.ask.isNullOrBlank()) "" else " | option card: " + a!!.ask)
             a
         }
-        return Outcome(world, answers, trace, errors, seconds)
+        return Outcome(world, answers, trace, errors, seconds, handed, local, c.turns.map { it.said })
     }
 
     /** A way of running the assistant, to compare on the same messages in the same run. */
@@ -369,7 +391,10 @@ class AiEvalTest {
         val tokensOut = java.util.concurrent.atomic.AtomicLong()
         Ai.sink = { i, o, micro -> tokensIn.addAndGet(i.toLong()); tokensOut.addAndGet(o.toLong()); spent.addAndGet(micro) }
         val only = System.getenv("AI_EVAL_ONLY").orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }
-        val chosen = cases.filter { c -> only.isEmpty() || only.any { c.name.contains(it, true) } }
+        // AI_EVAL_CORPUS "corpus" adds the corpus (see [corpus]), run the way the chat routes it; "corpus=only" runs only it.
+        val withCorpus = System.getenv("AI_EVAL_CORPUS").orEmpty()
+        val pool0 = when { "only" in withCorpus -> corpus; "corpus" in withCorpus -> cases + corpus; else -> cases }
+        val chosen = pool0.filter { c -> only.isEmpty() || only.any { c.name.contains(it, true) } }
         // The app as it ships, unless ways to compare are named ("now,quick,nothink"): those take turns, a few cases at a time, so each meets the same hour.
         val ways = System.getenv("AI_EVAL_VARIANTS").orEmpty().split(",").mapNotNull { variants[it.trim()] }
             .ifEmpty { listOf(Variant("as shipped", AiAgent.quickSave, Ai.thinking)) }
@@ -431,6 +456,99 @@ class AiEvalTest {
             o?.added?.forEach { body.append("      new: ").append(brief(it)).append('\n') }
         }
         return failed
+    }
+
+    /**
+     * Everyday conversations and what must come of them, in src/test/resources/chat-corpus.json (made-up books and names
+     * only): every chat mistake found becomes one. [chatCorpus] runs them on the app's own assistant on every build; with
+     * AI_EVAL_CORPUS the AI eval runs them the way the chat routes them.
+     */
+    private val corpus: List<Case> by lazy {
+        val text = javaClass.getResourceAsStream("/chat-corpus.json")?.bufferedReader()?.readText() ?: return@lazy emptyList()
+        val all = org.json.JSONArray(text)
+        (0 until all.length()).map { i ->
+            val o = all.getJSONObject(i)
+            val turns = o.getJSONArray("turns").let { t -> (0 until t.length()).map { Turn(t.getString(it)) } }
+            val x = o.optJSONObject("expect") ?: JSONObject()
+            Case("corpus " + o.getString("name"), turns, route = true) { corpusChecks(x) }
+        }
+    }
+
+    private fun org.json.JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
+    private fun org.json.JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
+
+    /** True when entry [e] has every field [w] names ("type", "person", "item", "amount", "cat", "qty", "rate", "daysAgo"). */
+    private fun Outcome.fits(w: JSONObject, e: Entry): Boolean =
+        (w.optString("type").isBlank() || e.type.name == w.optString("type")) && e.person.contains(w.optString("person"), true) &&
+            e.item.contains(w.optString("item"), true) && (!w.has("amount") || kotlin.math.abs(e.amount - w.getDouble("amount")) < 0.01) &&
+            (w.optString("cat").isBlank() || e.category.name == w.optString("cat")) &&
+            (w.optDouble("qty", 0.0) == 0.0 || kotlin.math.abs(e.qty - w.getDouble("qty")) < 0.01) &&
+            (w.optDouble("rate", 0.0) == 0.0 || kotlin.math.abs(e.rate - w.getDouble("rate")) < 0.01) &&
+            (!w.has("daysAgo") || onDay(e, w.getInt("daysAgo")))
+
+    /**
+     * What a corpus case's "expect" [x] asks of the outcome. When the last message went to the AI and the run had none
+     * (the chat's answer then is the app's own, or the older engine's), only that nothing went wrong: nothing saved, changed
+     * or deleted beyond what was meant, and no list or report card for talk.
+     */
+    private fun Outcome.corpusChecks(x: JSONObject): List<Pair<String, Boolean>> {
+        val saved = x.optInt("saved", 0)
+        val trashed = x.optJSONArray("trashed").strings().toSet()
+        val changes = x.optJSONArray("changed").objects()
+        val gone = world.trashed.filter { it in world.baseIds }.toSet()
+        val altered = world.start.filter { b -> b.id !in gone && world.byId(b.id).let { it != null && it != b } }.map { it.id }.toSet()
+        val card = x.optString("card", "any")
+        val heard = told.lowercase()
+        val notSays = x.optJSONArray("notSays").strings().map { "does not say $it" to (it.replace(",", "").lowercase() !in heard) }
+        if (local && handed.lastOrNull() == true) {
+            // Not understood at all: with no AI the older engine (NativeChatEngine) answers it, and must not save, change or list talk.
+            val older = if (last != null) emptyList() else {
+                val roman = runCatching { Translit.toRoman(said.last()) }.getOrDefault(said.last())
+                val kind = runCatching { NativeChatEngine.interpret(roman, world.entries, world.host.names(), currency = "PKR").kind }.getOrDefault("")
+                val quiet = saved == 0 && trashed.isEmpty() && changes.isEmpty()
+                listOfNotNull(if (quiet) "with no AI the older engine does not $kind" to (kind !in olderWrites) else null,
+                    if (card == "no") "with no AI the older engine shows no $kind card" to (kind !in olderLists) else null)
+            }
+            return older + listOf("no more saved than $saved" to (added.size <= saved), "nothing else deleted" to (gone - trashed).isEmpty(),
+                "nothing else changed" to (altered - changes.map { it.getString("id") }.toSet()).isEmpty()) +
+                listOfNotNull(if (card == "no") "no list or report card" to shown.isBlank() else null) + notSays
+        }
+        return listOf("saved $saved" to (added.size == saved)) +
+            x.optJSONArray("saves").objects().map { w -> "saved $w" to added.any { fits(w, it) } } +
+            listOf("deleted ${trashed.ifEmpty { setOf("nothing") }}" to (gone == trashed),
+                "changed ${changes.map { it.getString("id") }.ifEmpty { listOf("nothing") }}" to (altered == changes.map { it.getString("id") }.toSet())) +
+            changes.map { w -> "changed to $w" to (world.byId(w.getString("id"))?.let { fits(w, it) } == true) } +
+            x.optJSONArray("says").strings().map { "says $it" to (it.replace(",", "").lowercase() in heard) } + notSays +
+            listOfNotNull(when (card) { "yes" -> "a card" to shown.isNotBlank(); "no" -> "no list or report card" to shown.isBlank(); else -> null },
+                when (x.optString("asks", "any")) { "yes" -> "a question" to asked; "no" -> "no question" to !asked; else -> null })
+    }
+
+    /** Kinds of the older engine's answer that save, change or delete, and that show a list or total. */
+    private val olderWrites = setOf("entry", "entry_after", "delete", "change", "clear_all", "to_khata", "paid_by", "undo", "move_khata", "rename_khata", "sort_other", "reread")
+    private val olderLists = setOf("ask", "open", "duplicates")
+
+    /**
+     * The corpus on the app's own assistant, no AI: a case it answers itself must come out right; one it leaves to the AI must
+     * do no harm meanwhile (see [corpusChecks]), and when it did not understand at all, the older engine that then answers
+     * (NativeChatEngine) must not save or list talk. Runs on every build; LOCAL_EVAL_ONLY picks cases; report in build/chat-corpus.txt.
+     */
+    @Test
+    fun chatCorpus() {
+        val only = System.getenv("LOCAL_EVAL_ONLY").orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }
+        val chosen = corpus.filter { c -> only.isEmpty() || only.any { c.name.contains(it, true) } }
+        val body = StringBuilder()
+        var passed = 0
+        var handed = 0
+        chosen.forEach { c ->
+            val run = runCatching { run(c, local = true) }
+            if (run.getOrNull()?.handed?.lastOrNull() == true) handed++
+            if (report(c, run.getOrNull(), run.exceptionOrNull()?.let { it.message ?: it.toString() }.orEmpty(), body).isEmpty()) passed++
+        }
+        val out = "Chat corpus: $passed of ${chosen.size} passed ($handed left to the AI)\n\n$body"
+        File("build").mkdirs()
+        File("build/chat-corpus.txt").writeText(out)
+        println(out.lines().filter { !it.startsWith("PASS") }.joinToString("\n"))
+        org.junit.Assert.assertEquals("Chat corpus: see build/chat-corpus.txt", chosen.size, passed)
     }
 
     /**

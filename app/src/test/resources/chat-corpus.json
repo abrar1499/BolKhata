@@ -1,0 +1,7 @@
+[
+ {"name":"petrol-60","turns":["petrol 60"],"kind":"save","expect":{"saved":1,"saves":[{"type":"KHARCHA","amount":60,"item":"petrol","cat":"TRANSPORT","daysAgo":0}]}},
+ {"name":"chai-then-fix","turns":["chai 50","nahi 60 thi"],"kind":"edit","expect":{"saved":1,"saves":[{"type":"KHARCHA","amount":60,"item":"chai"}]}},
+ {"name":"hamid-account","turns":["hamid ka hisab"],"kind":"ask","expect":{"says":["30000"],"card":"yes"}},
+ {"name":"ar-sunao-aj-kal","turns":["ar sunao bhai kya chal raha hai aj kal"],"kind":"talk","expect":{"saved":0,"card":"no"}},
+ {"name":"bukhar","turns":["mujhe 2 din se bukhar hai"],"kind":"talk","expect":{"saved":0,"card":"no"}}
+]

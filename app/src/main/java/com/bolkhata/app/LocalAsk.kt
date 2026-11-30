@@ -637,6 +637,8 @@ object LocalAsk : LocalAgent.Reader {
         /** Days said: "aaj", "kal", "is mahine", "pichle hafte", "3 nov", "november", "pichle 10 din", "ab tak"… */
         private fun readDays() {
             val today = cal(s.now)
+            // "aaj kal" is "these days", not today or yesterday: "kya chal raha hai aaj kal" names no day.
+            canon.indices.filter { canon[it] == "aaj" && canon.getOrNull(it + 1) == "kal" }.forEach { mark(it, it + 1) }
             fun at(field: Int, n: Int) = (today.clone() as Calendar).apply { add(field, n) }
             fun span(a: Calendar, b: Calendar) { from = day(a); to = day(b) }
             // Dates: "3 nov", "nov 3", "13/10/26".
