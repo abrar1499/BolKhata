@@ -18,7 +18,7 @@ object LocalEdit : LocalAgent.Reader {
     override fun read(s: LocalAgent.Said): LocalAgent.Reply? {
         val m = Msg(s, s.raw, s.roman)
         if (m.w.isEmpty()) return null
-        return pending(m) ?: answer(m) ?: restore(m) ?: undoChange(m) ?: settle(m) ?: account(m) ?: rename(m) ?: merge(m) ?: delete(m) ?: correct(m) ?: change(m) ?: remark(m)
+        return pending(m) ?: answer(m) ?: restore(m) ?: undoChange(m) ?: settle(m) ?: account(m) ?: rename(m) ?: merge(m) ?: delete(m) ?: correct(m) ?: wrong(m) ?: alter(m) ?: change(m) ?: remark(m)
     }
 
     // ---------- the message ----------
@@ -29,8 +29,8 @@ object LocalEdit : LocalAgent.Reader {
         val pinned: List<Entry>? = null) {
         val w: List<String> = WORD.findAll(prepare(raw, roman)).map { it.value }.toList()
         val all: List<Entry> = s.host.entries()
-        /** What the last message saved ([justNow] when the app asked about it in between). */
-        val just: List<Entry> = justNow ?: all.filter { it.id in s.justSaved }
+        /** What the last message saved ([justNow] when the app asked about it in between), or the entry just asked "What should it be…?" about. */
+        val just: List<Entry> = justNow ?: all.filter { it.id in s.justSaved }.ifEmpty { fixing(s).let { ids -> all.filter { it.id in ids } } }
         val names: List<String> = s.host.names()
         /** Words of the work and things in use ("kachi", "eent"), never read as a name. */
         val thingWords: Set<String> = all.flatMap { it.item.lowercase(Locale.ROOT).split(' ') }.filter { it.length >= 3 }.toSet()
@@ -54,7 +54,7 @@ object LocalEdit : LocalAgent.Reader {
     private fun answer(m: Msg): LocalAgent.Reply? {
         LocalAgent.picked(m.s)?.let { text ->
             val n = again(m, text, recentlySaved(m))
-            return settle(n) ?: rename(n) ?: account(n) ?: merge(n) ?: delete(n) ?: correct(n) ?: change(n)
+            return settle(n) ?: rename(n) ?: account(n) ?: merge(n) ?: delete(n) ?: correct(n) ?: alter(n) ?: change(n)
         }
         val shown = m.s.lastShown.trim()
         val deleting = PENDING.containsMatchIn(shown)
@@ -74,7 +74,7 @@ object LocalEdit : LocalAgent.Reader {
         val chosen = recent.filter { said(it) == pick || option(it, m.s.now) == pick }.ifEmpty { m.all.filter { said(it) == pick || option(it, m.s.now) == pick } }
         if (chosen.isEmpty()) return null
         val n = Msg(m.s, request, runCatching { Translit.toRoman(request) }.getOrDefault(request), chosen, chosen)
-        return correct(n) ?: change(n)
+        return correct(n) ?: alter(n) ?: change(n)
     }
 
     /** The option the answer names: first / second, its amount, or a word of its name or day. */
@@ -91,9 +91,24 @@ object LocalEdit : LocalAgent.Reader {
         }.singleOrNull()
     }
 
-    /** The word at [i] is what it was not: "food nahi (hai)", "not food". */
-    private fun denied(w: List<String>, i: Int) = w.getOrNull(i - 1) == "not" ||
-        w.getOrNull(i + 1) in noWords || (w.getOrNull(i + 1) in isWords && w.getOrNull(i + 2) in noWords)
+    /** The word at [i] is what it was not: "food nahi (hai)", "not food", "parso ka nahi (tha)". */
+    private fun denied(w: List<String>, i: Int): Boolean {
+        var j = i + 1
+        while (w.getOrNull(j) in markers || w.getOrNull(j) in pastWords || w.getOrNull(j) in isWords) j++
+        return w.getOrNull(i - 1) == "not" || w.getOrNull(j) in notWords
+    }
+
+    /** The word at [i] is what it was before: "kal se aaj", "food se rent mein", "from food". */
+    private fun leaving(w: List<String>, i: Int) = w.getOrNull(i + 1) in setOf("se", "say", "sy", "from") || w.getOrNull(i - 1) == "from"
+
+    /** The word at [i] says what an entry was, never what it should be: denied, left, or naming it ("kal wali"). */
+    private fun was(w: List<String>, i: Int) = denied(w, i) || leaving(w, i) || w.getOrNull(i + 1) in waliWords
+
+    /** The ids the app just asked "What should it be…?" about (see [askFix]). */
+    private fun fixing(s: LocalAgent.Said): Set<String> {
+        val prev = runCatching { JSONObject(s.previous) }.getOrNull()?.takeIf { it.optString("pending") == "fix" } ?: return emptySet()
+        return prev.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty().toSet()
+    }
 
     /** An older entry as a "Which one?" option: "Petrol 60 (12 Nov)". */
     private fun option(e: Entry, now: Long) = said(e) + " (" + dayText(dayOf(e.date), now) + ")"
@@ -225,10 +240,20 @@ object LocalEdit : LocalAgent.Reader {
         return LocalAgent.Reply("$due " + if (owes) "Was it paid? To save it, say \"$first se $amount mile\"." else "Did you pay it? To save it, say \"$first ko $amount diye\".")
     }
 
-    /** "sab clear hai", "bus nikal gayi", "hisab barabar ho gaya dosti mein": a delete or settle word in a remark is talk, nothing changes. */
+    /**
+     * "sab clear hai", "bus nikal gayi", "hisab barabar ho gaya dosti mein": a delete or settle word in a remark is talk, nothing
+     * changes; so is a clock time, a count or a phone number with no amount.
+     */
     private fun remark(m: Msg): LocalAgent.Reply? {
         val w = m.w
-        if (m.asking || w.any { it[0].isDigit() } || w.indices.none { i -> (isDelete(w[i]) || w[i] in settleWords) && w.getOrNull(i + 1) in doneWords }) return null
+        if (m.asking) return null
+        // "6 baje aaunga", "2 cup the", "mera number 0300 1234567": numbers that are times, counts or a phone number, no amount.
+        val nums = w.indices.filter { m.num(it) != null }
+        if (nums.isNotEmpty() && nums.all { i -> notMoney(m, i) || ((w.getOrNull(i + 1) in minuteWords || w.getOrNull(i + 1) in hourWords) &&
+                Normalizer.root(w.getOrNull(i - 1) ?: "") != "last") } && !m.has(moneyWords + giveWords + expenseWords + incomeWords + entryWords + hisabWords) &&
+            !w.any { it in takeWords && it !in comeWords })
+            return LocalAgent.Reply(if (w.any { it in phoneWords }) "I keep your accounts only, not phone numbers." else "Okay 👍")
+        if (w.any { it[0].isDigit() } || w.indices.none { i -> (isDelete(w[i]) || w[i] in settleWords) && w.getOrNull(i + 1) in doneWords }) return null
         return LocalAgent.Reply(if (m.has(slipWords) && w.any { isDelete(it) && it !in softDelete })
             "To bring it back, say \"trash se wapas lao\", or open Trash from the side menu." else "Okay 👍")
     }
@@ -360,12 +385,13 @@ object LocalEdit : LocalAgent.Reader {
             }
             else -> return null
         }
-        val from = x.filter { it !in pronouns && it !in setOf("change", "the", "of", "mere", "meri", "mera") }
+        val from = x.filter { it !in pronouns && it !in waliWords && it !in entryWords && it !in setOf("change", "the", "of", "mere", "meri", "mera") }
         val filler = doWords + setOf("badalke", "ke", "karke", "kr", "se", "ko", "hai", "rakhna", "please", "plz", "the", "now", "do", "de", "dein", "den", "dena", "dijiye", "na")
         val to = y.dropWhile { it in filler || it == "to" || it == "as" }.dropLastWhile { it in filler }
         if (from.isEmpty() || to.isEmpty() || to.any { it[0].isDigit() }) return null
-        // "naam pura likho", "naam sahi kar do": no new name said.
-        val noName = to.any { it in notNewName || it in isWords || it in noWords || it in pastWords } || to.none { nameLike(it, m, savedToo = true) }
+        // "naam pura likho", "naam sahi kar do": no new name said. A thing's new name may be any words ("bijli bill").
+        val noWord = to.any { it in notNewName || it in isWords || it in noWords || it in pastWords }
+        val noName = noWord || to.none { nameLike(it, m, savedToo = true) }
         val fromText = from.joinToString(" ")
         val person = m.names.firstOrNull { it.equals(fromText, true) }
             ?: Msg(m.s, fromText, fromText).people.let { p ->
@@ -376,13 +402,15 @@ object LocalEdit : LocalAgent.Reader {
         val kept = person?.lowercase(Locale.ROOT)?.split(' ').orEmpty()
         val newName = title(to.joinToString(" ") { t -> kept.firstOrNull { it != t && Understand.closeName(t, it) } ?: t })
             .let { t -> m.names.firstOrNull { it.equals(t, true) } ?: t }
-        if (noName) return if (person != null) LocalAgent.Reply("What should $person's new name be?") else null
+        if (noName && person != null) return LocalAgent.Reply("What should $person's new name be?")
         if (person != null) {
             if (person.equals(newName, false)) return LocalAgent.Reply("It is already $newName.")
             val r = m.s.use("rename_person", JSONObject().put("from", person).put("to", newName))
             return LocalAgent.Reply(if (r.has("error")) "No one is saved as $person." else "$person is now $newName.")
         }
-        val item = items(m.all).firstOrNull { it.equals(fromText, true) } ?: return LocalAgent.Reply("No one is saved as ${title(fromText)}.")
+        val item = items(m.all).firstOrNull { it.equals(fromText, true) }
+        if (noWord || (item == null && noName)) return null
+        item ?: return LocalAgent.Reply("No one is saved as ${title(fromText)}.")
         return moveItem(m, item, title(to.joinToString(" ")).let { t -> items(m.all).firstOrNull { it.equals(t, true) } ?: t })
     }
 
@@ -408,11 +436,8 @@ object LocalEdit : LocalAgent.Reader {
                 else said.map { it.first }.filter { it != from }.minByOrNull { it.length }!!
             return moveItem(m, from, to)
         }
-        if (said.size == 1 && directed && said[0].second.last < ko) {
-            // "petrol ko food mein daal do": a category for that thing.
-            val cat = w.drop(ko + 1).firstNotNullOfOrNull { catWords[it] } ?: return null
-            return recategorize(m, said[0].first, cat)
-        }
+        // "petrol ko food mein daal do": a category for that thing.
+        if (said.size == 1 && directed && said[0].second.last < ko) alter(m)?.let { return it }
         // Two saved spellings of one person ("hamid aur hamid akram ek hi hain").
         val two = m.people.filter { it.choices.isEmpty() }.map { it.name }.distinct()
         if (two.size == 2 && one) {
@@ -445,13 +470,6 @@ object LocalEdit : LocalAgent.Reader {
         val r = m.s.use("update_entries", JSONObject().put("ids", JSONArray(ids)).put("set", JSONObject().put("item", to)))
         if (r.has("error")) return LocalAgent.Reply("That did not work: " + r.optString("error") + ".")
         return LocalAgent.Reply("$from is now $to" + (if (ids.size > 1) " (${ids.size} entries)." else "."))
-    }
-
-    private fun recategorize(m: Msg, item: String, cat: String): LocalAgent.Reply {
-        val ids = m.all.filter { it.item.trim().equals(item, true) && it.type == Type.KHARCHA }.map { it.id }
-        if (ids.isEmpty()) return LocalAgent.Reply("Nothing is saved as $item.")
-        m.s.use("update_entries", JSONObject().put("ids", JSONArray(ids)).put("set", JSONObject().put("category", cat)))
-        return LocalAgent.Reply("$item is in $cat now.")
     }
 
     // ---------- which one to delete ----------
@@ -686,14 +704,21 @@ object LocalEdit : LocalAgent.Reader {
         if (targets.size > 1 && inTargets.isNotEmpty()) targets = targets.filter { e -> inTargets.any { it.name.equals(e.person.trim(), true) } }
         val newcomer = newcomer(m)
         val person = newcomer ?: mentioned.lastOrNull { it !in inTargets }?.name ?: markedName(m)?.takeIf { n -> targets.none { it.person.trim().equals(n, true) } }
-        val date = d.day
+        // The day it already has is no change ("hamid aaj kaam pe nahi aaya" about today's entry).
+        val date = d.day?.takeIf { day -> targets.any { dayOf(it.date) != day } }
+        val kind = kindSaid(m)?.takeIf { k -> targets.all { it.type == Type.KHARCHA || it.type == Type.AAMDANI } && targets.any { typeOf[k] != it.type } }
         val cat = item?.let { Parser.guessCategory(it)?.first?.label }?.takeIf { targets.all { e -> e.type == Type.KHARCHA } }
-            ?: w.indices.lastOrNull { i -> catWords[w[i]] != null && !denied(w, i) }?.let { catWords[w[it]] }?.takeIf { w.size <= 6 }
+            ?: catAt(m)?.takeIf { i -> w.size <= 6 || asCategory(w, i) }?.let { catWords[w[it]] }
+                ?.takeIf { c -> kind != "income" && targets.any { it.category.label != c || it.type != Type.KHARCHA } }
         // "ye food mein daal do" on a loan: it was spending.
-        val type = typeSaid(m, targets) ?: "expense".takeIf { cat != null && targets.any { e -> e.type != Type.KHARCHA } }
-        if (new == null && person == null && date == null && type == null && cat == null && item == null) {
-            val vague = m.has(noWords) && (pointing || w.size <= 3) && !m.s.lastShown.trim().endsWith("?")
-            return if (vague) LocalAgent.Reply("What should it be: the amount, the day or the person?") else null
+        val type = typeSaid(m, targets) ?: kind ?: "expense".takeIf { cat != null && targets.any { e -> e.type != Type.KHARCHA } }
+        // Only a day or a kind, with words that are about something else ("nahi yaar aaj bohat garmi hai"): talk.
+        val talk = strange(m).isNotEmpty() && new == null && person == null && item == null && cat == null
+        if (talk || (new == null && person == null && date == null && type == null && cat == null && item == null)) {
+            // A bare "nahi" or "ye galat hai" is asked about; "aur kuch nahi", "nahi theek hai", "wo aaya hi nahi" are talk.
+            val vague = !talk && m.has(noWords) && (pointing || w.size <= 3 || m.pinned != null) && (m.pinned != null || !m.s.lastShown.trim().endsWith("?")) &&
+                !m.has(yesWords) && !m.has(giveWords) && !m.has(takeWords)
+            return if (vague) askFix(m, targets) else null
         }
         if (targets.size > 1 && (new != null || person != null || item != null) && targets.map { it.person.lowercase() + it.item + it.amount }.distinct().size > 1)
             return LocalAgent.Reply("Which one: " + listed(targets.take(4).map { said(it) }) + "?")
@@ -704,7 +729,7 @@ object LocalEdit : LocalAgent.Reader {
             date?.let { set.put("date", it) }
             type?.let { set.put("type", it) }
             item?.let { set.put("item", title(it)) }
-            cat?.let { set.put("category", it) }
+            (cat ?: kind?.takeIf { it == type }?.let { kindCategory(it, list.first()) })?.let { set.put("category", it) }
             val r = m.s.use("update_entries", JSONObject().put("ids", JSONArray(list.map { it.id })).put("set", set))
             if (r.has("error")) return LocalAgent.Reply("That could not be changed: " + r.optString("error") + ".")
         }
@@ -746,16 +771,136 @@ object LocalEdit : LocalAgent.Reader {
         return named(listOf(w[i]))
     }
 
-    /** "mile thay" on a Paid entry: Received; "diye thay" on a Received one: Paid. */
+    /** "mile thay" on a Paid entry: Received; "diye thay" on a Received one: Paid. "aaya" is money only with a money word or amount ("wo aaya hi nahi" is talk). */
     private fun typeSaid(m: Msg, targets: List<Entry>): String? {
         val give = m.has(giveWords)
-        val take = m.has(takeWords)
+        val take = m.w.any { it in takeWords && (it !in comeWords || m.has(moneyWords) || numbersSaid(m).isNotEmpty()) }
         if (give == take) return null
         return when {
             take && targets.all { it.type == Type.DIYA } -> if (m.has(loanWords)) "borrowed" else "received_back"
             give && targets.all { it.type == Type.WAPIS_MILA || it.type == Type.LIYA } -> "lent"
             else -> null
         }
+    }
+
+    /** "What should it be…?" about [list], kept so the answer ("70 tha", "kal ka tha") changes it; an older entry is named. */
+    private fun askFix(m: Msg, list: List<Entry>): LocalAgent.Reply {
+        m.s.notes.filter = JSONObject().put("pending", "fix").put("ids", JSONArray(list.map { it.id })).toString()
+        val named = if (list.size == 1 && list[0].id !in m.s.justSaved) " for " + option(list[0], m.s.now) else ""
+        return LocalAgent.Reply("What should it be$named: the amount, the day or the person?")
+    }
+
+    /** The category an entry turned into [kind] gets: income is Cash In; spending is guessed from its thing, else Other. */
+    private fun kindCategory(kind: String, e: Entry): String =
+        if (kind == "income") Cat.TANKHWAH.label else Parser.guessCategory(e.item)?.first?.label ?: Cat.OTHER.label
+
+    /** Where the new category is said: the last category word that is not what it was ("transport se", "khana nahi"); "ghar" only as a category. */
+    private fun catAt(m: Msg): Int? = m.w.indices.lastOrNull { i -> catWords[m.w[i]] != null && !was(m.w, i) && (m.w[i] !in looseCats || asCategory(m.w, i)) }
+
+    /** "ghar ka kharcha", "food mein", "category rent", "food kar do": the word at [i] said as a category. */
+    private fun asCategory(w: List<String>, i: Int): Boolean {
+        var j = i + 1
+        while (w.getOrNull(j) in setOf("ka", "ki", "ke", "kaa")) j++
+        val next = w.getOrNull(j)
+        return "category" in w || next in expenseWords || next in inWords || next in doWords || next in makeWords || w.getOrNull(i - 1) in setOf("to", "into", "in")
+    }
+
+    /** "kharcha nahi income thi", "kharche se income mein", "kharcha bana do": the kind (expense or income) it should be. */
+    private fun kindSaid(m: Msg): String? {
+        val w = m.w
+        val i = w.indices.lastOrNull { i -> (w[i] in expenseWords || w[i] in incomeWords) && !was(w, i) } ?: return null
+        return if (w[i] in incomeWords) "income" else "expense"
+    }
+
+    /**
+     * Words none of these lists know that name no one and nothing saved ("kaam", "garmi", "pump", "cup"): the message is about
+     * something else, so a day or kind said with them is talk.
+     */
+    private fun strange(m: Msg): List<String> {
+        val taken = m.people.flatMap { (it.from..it.to).toList() }.toSet()
+        return m.w.filterIndexed { i, x -> i !in taken && x.length >= 2 && x[0].isLetter() && x !in keywords && Normalizer.root(x) !in keywords &&
+            x !in catWords && x !in fillers && daysBack(x) == null && !isDelete(x) && narrowWords(m.all, listOf(x)).isEmpty() &&
+            runCatching { Parser.extractDate(x, m.s.now).first }.getOrNull() == null }
+    }
+
+    /** "petrol wali entry galat hai", "last entry galat hai": what is wrong in the entry named is asked, which one first when several fit. */
+    private fun wrong(m: Msg): LocalAgent.Reply? {
+        if (m.just.isNotEmpty() || m.asking || !m.has(entryWords) || !m.has(wrongWords) || strange(m).isNotEmpty() || m.has(giveWords + takeWords)) return null
+        m.people.firstOrNull { it.choices.isNotEmpty() }?.let { return which(it) }
+        val d = describe(m)
+        val last = lastSaid(m)
+        val list = when {
+            last != null -> (if (d.any) narrow(m, d, m.all) else m.all).sortedByDescending { it.createdAt }.take(last)
+            d.any -> located(m, d)
+            else -> return null
+        }
+        if (list.isEmpty()) return notFound(m)
+        if (list.size > 1) return LocalAgent.Reply("Which one: " + listed(list.take(4).map { option(it, m.s.now) }) + "?")
+        return askFix(m, list)
+    }
+
+    /**
+     * "groceries ki date kal kar do", "electricity ki category rent kar do", "tea ko kharche se income mein kar do", "commission 700
+     * ko kal ki bana do", "tea wali entry kal ki nahi parso ki thi": an older entry's day, category or kind. What it was ("kal se",
+     * "kal ki nahi", "food se", "700 ko", "300 aur 60 wali") picks the entries; a thing's category moves all of that thing.
+     */
+    private fun alter(m: Msg): LocalAgent.Reply? {
+        val w = m.w
+        val verb = m.has(doWords) || m.has(makeWords) || m.has(putWords)
+        if (m.asking || !(verb || m.has(pastWords)) || m.has(giveWords) || m.has(takeWords) || m.has(nameWords)) return null
+        val days = w.indices.filter { daysBack(w[it]) != null }
+        val newDay = days.lastOrNull { !was(w, it) && settled(w, it) }?.let { dayOf(m.s.now - daysBack(w[it])!! * DAY) }
+        val oldDay = days.firstOrNull { was(w, it) }?.let { dayOf(m.s.now - daysBack(w[it])!! * DAY) }
+        val cat = w.indices.lastOrNull { i -> catWords[w[i]] != null && !was(w, i) && asCategory(w, i) && settled(w, i) }?.let { catWords[w[it]] }
+        val oldCat = w.indices.firstOrNull { i -> catWords[w[i]] != null && was(w, i) }?.let { catWords[w[it]] }
+        val kind = w.indices.lastOrNull { i -> (w[i] in expenseWords || w[i] in incomeWords) && !was(w, i) && settled(w, i) }?.let { if (w[it] in incomeWords) "income" else "expense" }
+        if (newDay == null && cat == null && kind == null) return null
+        // "biryani ki category food kar do": nothing saved by that name.
+        if (strange(m).isNotEmpty()) return if (verb && m.has(fieldWords)) notFound(m) else null
+        // Every number names an entry ("700 ko", "60 wali", "300 aur 60"); one to set is a new amount, for [change].
+        val at = amountsAt(m)
+        if (at.any { w.getOrNull(it + 1) !in waliWords + setOf("ko", "aur", "and", "ki", "ka", "ke") }) return null
+        val amounts = at.map { m.num(it)!! }.distinct()
+        val last = lastSaid(m)
+        val d0 = describe(m)
+        val d = Described(d0.persons, oldDay, oldDay, amounts.singleOrNull(), emptyList(), d0.words.filter { it !in catWords })
+        if (d.persons.isEmpty() && amounts.isEmpty() && last == null && d.words.isEmpty() && m.pinned == null) return null
+        m.people.firstOrNull { it.choices.isNotEmpty() }?.let { return which(it) }
+        // Amounts alone ("300 aur 60 wali") pick from the list just shown first.
+        val shown = if (amounts.isNotEmpty() && d.words.isEmpty() && d.persons.isEmpty() && m.s.previous.isNotBlank())
+            runCatching { found(m, JSONObject(m.s.previous)) }.getOrNull().orEmpty() else emptyList()
+        var list = when {
+            last != null -> (if (d.any) narrow(m, d, m.all) else m.all).sortedByDescending { it.createdAt }.take(last)
+            amounts.size > 1 -> amounts.flatMap { a -> located(m, d.copy(amount = a)).let { l -> l.filter { it in shown }.ifEmpty { l } } }.distinctBy { it.id }
+            else -> located(m, d).let { l -> l.filter { it in shown }.ifEmpty { l } }
+        }
+        oldCat?.let { c -> list.filter { it.category.label == c }.takeIf { it.isNotEmpty() }?.let { list = it } }
+        if (kind != null) list = list.filter { it.type == Type.KHARCHA || it.type == Type.AAMDANI }
+        else if (cat != null) list = list.filter { it.type == Type.KHARCHA }
+        if (list.isEmpty()) return if (cat != null && kind == null && located(m, d).isNotEmpty()) LocalAgent.Reply("Only spending has a category.") else notFound(m)
+        // A thing's category is all of it ("petrol ko food mein daal do"); a day or kind is one entry, asked when several fit.
+        val whole = cat != null && newDay == null && kind == null && d.persons.isEmpty() && amounts.isEmpty() && oldDay == null && last == null
+        if (list.size > 1 && !whole && amounts.size < list.size && !m.has(allWords) && !m.has(manyEntries) && m.pinned == null)
+            return LocalAgent.Reply("Which one: " + listed(list.take(4).map { option(it, m.s.now) }) + "?")
+        val set = JSONObject()
+        val parts = mutableListOf<String>()
+        newDay?.let { day -> parts += "dated " + dayText(day, m.s.now); if (list.any { dayOf(it.date) != day }) set.put("date", day) }
+        kind?.let { k -> parts += if (k == "income") "income" else "an expense"; if (list.any { typeOf[k] != it.type }) set.put("type", k).put("category", cat?.takeIf { k == "expense" } ?: kindCategory(k, list.first())) }
+        if (kind != "income") cat?.let { c -> parts += "in $c"; if (list.any { it.category.label != c }) set.put("category", c) }
+        val what = if (whole) list.first().item else if (list.size == 1) said(list[0]) else "${list.size} entries"
+        val be = if (list.size > 1 && !whole) "are" else "is"
+        if (set.length() == 0) return LocalAgent.Reply("$what $be already " + parts.joinToString(", ") + ".")
+        val r = m.s.use("update_entries", JSONObject().put("ids", JSONArray(list.map { it.id })).put("set", set))
+        if (r.has("error")) return LocalAgent.Reply("That could not be changed: " + r.optString("error") + ".")
+        return LocalAgent.Reply("$what $be now " + parts.joinToString(", ") + ".")
+    }
+
+    /** The value at [i] is what the entry should be: "kal kar do", "kal ki bana do", "income mein kar do", "parso ki thi", "date kal". */
+    private fun settled(w: List<String>, i: Int): Boolean {
+        var j = i + 1
+        while (w.getOrNull(j) in setOf("ka", "ki", "ke", "kaa") || w.getOrNull(j) in inWords || w.getOrNull(j) in expenseWords) j++
+        val next = w.getOrNull(j)
+        return next in doWords || next in makeWords || next in putWords || next in pastWords || w.getOrNull(i - 1) in dateWords
     }
 
     // ---------- changes to older entries ----------
@@ -771,9 +916,11 @@ object LocalEdit : LocalAgent.Reader {
         if (old == null && !(m.has(entryWords) || w.any { it in setOf("wali", "wala", "wale", "vali", "wli") })) return null
         val d = describe(m)
         val withOld = d.copy(amount = old)
-        if (!withOld.any) return null
+        // "aakhri entry 50 ki kar do", "pichli entry ki amount 70 karo": the newest.
+        val last = lastSaid(m)
+        if (!withOld.any && last == null) return null
         m.people.firstOrNull { it.choices.isNotEmpty() }?.let { return which(it) }
-        val list = located(m, withOld)
+        val list = if (last != null) (if (withOld.any) narrow(m, withOld, m.all) else m.all).sortedByDescending { it.createdAt }.take(last) else located(m, withOld)
         if (list.isEmpty()) return notFound(m)
         if (list.size > 1) return LocalAgent.Reply("Which one: " + listed(list.take(4).map { option(it, m.s.now) }) + "?")
         val e = list[0]
@@ -821,11 +968,9 @@ object LocalEdit : LocalAgent.Reader {
         val now = m.s.now
         val day = 86_400_000L
         fun d(ms: Long) = dayOf(ms)
-        when {
-            w.any { it in setOf("aaj", "aj", "today", "aajj") } -> return d(now) to d(now)
-            w.any { it in setOf("parso", "parson", "parsoon", "prso") } -> return d(now - 2 * day) to d(now - 2 * day)
-            w.any { it in setOf("kal", "kl", "kall", "yesterday") } -> return d(now - day) to d(now - day)
-        }
+        // "parso ka nahi kal ka tha", "kal se aaj": the day it is, not the one denied or left.
+        val days = w.indices.filter { daysBack(w[it]) != null }
+        (days.lastOrNull { !denied(w, it) && !leaving(w, it) } ?: days.firstOrNull())?.let { i -> return d(now - daysBack(w[i])!! * day).let { it to it } }
         val week = w.indices.firstOrNull { w[it] in weekWords }
         if (week != null) {
             val before = w.getOrNull(week - 1) in setOf("pichle", "pichhle", "last", "previous", "pichla", "guzre")
@@ -847,16 +992,31 @@ object LocalEdit : LocalAgent.Reader {
     }
 
     /** Numbers said for amounts: not a day ("3 november"), minutes, a count of entries or a row. */
-    private fun numbersSaid(m: Msg): List<Double> {
+    private fun numbersSaid(m: Msg): List<Double> = amountsAt(m).map { m.num(it)!! }
+
+    /**
+     * Where amounts are said: not a day ("3 november"), a clock time ("6 baje", and the "5" of "5 nahi 6 baje"), a count of
+     * people or cups, a phone number ("0300 1234567"), minutes, a count of entries or a row.
+     */
+    private fun amountsAt(m: Msg): List<Int> {
         val w = m.w
-        return w.indices.mapNotNull { i ->
-            val n = m.num(i) ?: return@mapNotNull null
+        return w.indices.filter { i ->
+            val n = m.num(i) ?: return@filter false
             val next = w.getOrNull(i + 1)
             val prev = w.getOrNull(i - 1)
             val rows = next in manyEntries || (next in entryWords && n < 10)
-            if (next in monthNames || prev in monthNames || next in dateWords || next in minuteWords || next in hourWords || rows ||
-                Normalizer.root(prev ?: "") == "last" || prev in setOf("latest", "newest", "recent") || next == "din" || next == "days" || next == "day") null else n
+            !(next in monthNames || prev in monthNames || next in dateWords || next in minuteWords || next in hourWords || rows || notMoney(m, i) ||
+                Normalizer.root(prev ?: "") == "last" || prev in setOf("latest", "newest", "recent") || next == "din" || next == "days" || next == "day")
         }
+    }
+
+    /** The number at [i] is a clock time, a count of people or cups, or a phone number; "5" too in "5 nahi 6 baje". */
+    private fun notMoney(m: Msg, i: Int): Boolean {
+        val w = m.w
+        fun phone(i: Int): Boolean = m.num(i) != null && '.' !in w[i] && ((w[i].startsWith("0") && w[i].length >= 3) || w[i].length >= 10 ||
+            (w.getOrNull(i - 1) in phoneWords && w[i].length >= 7) || (i > 0 && phone(i - 1)))
+        fun counts(i: Int) = m.num(i) != null && (w.getOrNull(i + 1).let { it in countWords || Normalizer.root(it ?: "") == "baje" } || phone(i))
+        return counts(i) || ((w.getOrNull(i + 1) in notWords || w.getOrNull(i + 1) in setOf("ya", "or", "se", "to")) && counts(i + 2))
     }
 
     /** The wrong value and the right one: "500 nahi 400", "5 ki jagah 8", "60 ko 70 kar do", "change 60 to 70", "400 instead of 500". */
@@ -867,6 +1027,8 @@ object LocalEdit : LocalAgent.Reader {
         val first = w.indices.first { m.num(it) == numbers[0] }
         val second = w.indices.last { m.num(it) == numbers[1] }.coerceAtLeast(first + 1)
         val between = w.subList(first + 1, second)
+        // "300 aur 60 wali", "chai 20 aur nashta 50": two entries, not an old amount and a new one.
+        if (between.any { it in setOf("aur", "and", "or", "ya") }) return null to null
         val after = w.getOrNull(second + 1)
         return if (between.any { it == "instead" || it == "not" } || (after in noWords && between.none { it in noWords })) numbers[1] to numbers[0] else numbers[0] to numbers[1]
     }
@@ -1058,6 +1220,10 @@ object LocalEdit : LocalAgent.Reader {
     private val isWords = setOf("hai", "hain", "he", "hy", "h", "is", "are", "be", "should", "hona", "hone", "chahiye", "chahie", "chaiye")
     private val noWords = setOf("nahi", "nahin", "nhi", "nai", "nahee", "nehi", "nae", "no", "nope", "not", "galat", "ghalat", "glt", "galt", "wrong",
         "sorry", "oops", "actually", "asal", "asl", "balki", "correction", "mistake", "ghalti", "galti")
+    /** A plain no, that denies the word before it ("kal ka nahi"). */
+    private val notWords = setOf("nahi", "nahin", "nhi", "nai", "nahee", "nehi", "nae", "no", "nope", "not")
+    private val wrongWords = setOf("galat", "ghalat", "glt", "galt", "wrong")
+    private val waliWords = setOf("wala", "wali", "wale", "vali", "wli", "walay", "waly")
     private val doWords = setOf("kar", "karo", "kardo", "krdo", "kr", "kro", "karde", "kardein", "karden", "kardena", "kariye", "kijiye", "karein", "karen",
         "likho", "likh", "likhdo", "rakho", "rakh", "rakhdo", "set", "make", "change", "badal", "badlo", "badaldo", "update", "edit", "fix", "correct")
     private val yesWords = setOf("haan", "han", "haa", "ha", "hn", "haanji", "ji", "jee", "jii", "g", "gi", "jj", "yes", "yeah", "yep", "yup", "ok", "okay", "okk", "theek", "thik",
@@ -1086,6 +1252,13 @@ object LocalEdit : LocalAgent.Reader {
     private val markers = setOf("ko", "se", "ne", "ka", "ki", "ke", "say", "sy", "ny", "nay")
     private val giveWords = setOf("diye", "diya", "di", "dia", "diay", "dye", "gave", "given", "paid", "bheje", "bheja")
     private val takeWords = setOf("mile", "mila", "mili", "liye", "liya", "li", "lia", "received", "got", "aaye", "aaya", "aye", "aya")
+    /** "aaya": came, money only with a money word or amount. */
+    private val comeWords = setOf("aaye", "aaya", "aye", "aya")
+    /** Words after a number that make it a count or a time, never money ("4 log", "2 cup", "3 saal", "1 sec"); clock times are read by [Normalizer.root]. */
+    private val countWords = setOf("log", "logon", "aadmi", "admi", "bande", "cup", "cups", "glass", "saal", "sal", "year", "years", "dafa", "baar", "am", "pm",
+        "sec", "secs", "seconds")
+    /** Words before a long number that make it a phone number. */
+    private val phoneWords = setOf("number", "whatsapp", "contact")
     private val loanWords = setOf("udhaar", "udhar", "loan", "qarz", "karz", "qarza")
     private val minuteWords = setOf("minute", "minutes", "min", "mins", "mint", "minat", "minton", "mnt")
     private val hourWords = setOf("ghanta", "ghante", "ghanton", "ghantay", "hour", "hours", "hr", "hrs")
@@ -1135,7 +1308,19 @@ object LocalEdit : LocalAgent.Reader {
     private val catWords = mapOf("food" to "Food", "khana" to "Food", "khane" to "Food", "transport" to "Transport", "safar" to "Transport", "rent" to "Rent",
         "kiraya" to "Rent", "bills" to "Bills", "bill" to "Bills", "bijli" to "Bills", "health" to "Health", "sehat" to "Health", "dawai" to "Health",
         "education" to "Education", "taleem" to "Education", "shopping" to "Shopping", "mobile" to "Mobile & Internet", "internet" to "Mobile & Internet",
-        "gifts" to "Gifts & Charity", "charity" to "Gifts & Charity", "sadqa" to "Gifts & Charity", "assets" to "Assets", "other" to "Other", "fees" to "Fees & Govt")
+        "gifts" to "Gifts & Charity", "charity" to "Gifts & Charity", "sadqa" to "Gifts & Charity", "assets" to "Assets", "other" to "Other", "fees" to "Fees & Govt",
+        "ghar" to Cat.GHAR.label, "personal" to Cat.PERSONAL.label)
+    /** Category words that are everyday words too ("ghar": home): a category only when said as one ([asCategory]). */
+    private val looseCats = setOf("ghar", "personal")
+    /** Small words of talk that no list here needs, never a sign the message is about something else ([strange]). */
+    private val fillers = setOf("lo", "na", "naa", "ab", "phir", "sirf", "only", "just", "now", "aik", "pehle", "pehlay", "baad", "ago")
+    private const val DAY = 86_400_000L
+    private val todayWords = setOf("aaj", "aj", "today", "aajj")
+    private val yesterdayWords = setOf("kal", "kl", "kall", "yesterday")
+    private val dayBeforeWords = setOf("parso", "parson", "parsoon", "prso")
+
+    /** How many days back a day word is ("kal": 1), or null. */
+    private fun daysBack(x: String): Int? = when (x) { in todayWords -> 0; in yesterdayWords -> 1; in dayBeforeWords -> 2; else -> null }
     /** Small words that only join a sentence or fill it ("wali", "kal", "acha"), and the months. */
     private val glueWords = setOf("par", "pe", "aur", "and", "or", "to", "toh", "bhi", "hi", "wala", "wali", "wale", "vali", "wli", "jo", "jis", "jab", "ho",
         "hua", "hui", "gaya", "gayi", "gaye", "kal", "aaj", "parso", "parson", "kiya", "kiye", "last", "the", "for", "from", "with", "my", "mera", "meri", "mere",

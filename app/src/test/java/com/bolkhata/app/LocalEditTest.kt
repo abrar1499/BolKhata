@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** Changes to what is saved, read by the app's own assistant ([LocalEdit]): many everyday ways of saying them, on a small made-up ledger. */
 class LocalEditTest {
@@ -576,5 +579,104 @@ class LocalEditTest {
         say("sari entries delete kar do")
         assertEquals(LocalAgent.LOST, say("ek minute")?.text)
         assertTrue(trashed.isEmpty())
+    }
+
+    /** A clock time, a count or a phone number is never an amount: nothing changes ("5 nahi 6 baje aaunga"); money still does. */
+    @Test
+    fun timesCountsAndPhonesChangeNoAmount() {
+        listOf("5 nahi 6 baje aaunga", "likh lo mera number 0300 1234567", "mere ghar mein 4 log hain", "1 sec").forEach { text ->
+            Books().run { val r = say(text); assertTrue("$text used $tools", "update_entries" !in tools); assertEquals(text, 5.0, byId("x3")!!.amount, 0.0); assertTrue(text, r != null) }
+        }
+        Books().run {
+            saved("chai 50", Entry("c1", Type.KHARCHA, 50.0, Cat.KHANA, "Chai", "", "", now, now))
+            assertEquals("Okay 👍", say("2 cup the")?.text)
+            assertEquals(50.0, byId("c1")!!.amount, 0.0)
+        }
+        Books().run {
+            saved("hamid ko 5000 diye", Entry("c1", Type.DIYA, 5_000.0, Cat.UDHAAR, "Loans", "Hamid Akram", "", now, now))
+            say("wo 3 baje aaya tha")
+            assertEquals(Type.DIYA, byId("c1")!!.type); assertEquals(5_000.0, byId("c1")!!.amount, 0.0)
+        }
+        Books().run { saved("chai 50", Entry("c1", Type.KHARCHA, 50.0, Cat.KHANA, "Chai", "", "", now, now)); say("nahi 60 thi"); assertEquals(60.0, byId("c1")!!.amount, 0.0) }
+        Books().run { say("petrol 60 wali entry 70 kar do"); assertEquals(70.0, byId("x1")!!.amount, 0.0) }
+    }
+
+    /** Talk right after a save ("hamid aaj kaam pe nahi aaya", "aur kuch nahi") changes nothing and asks nothing; a bare "ye galat hai" asks, and its answer changes it. */
+    @Test
+    fun talkAfterASaveIsNoCorrection() {
+        listOf("Hamid aaj kaam pe nahi aaya", "nahi bhai wo aaya hi nahi", "hamid ne aaj kaam nahi kiya", "nahi yaar aaj bohat garmi hai", "aur kuch nahi",
+            "samajh nahi aya", "nahi theek hai").forEach { text ->
+            Books().run {
+                saved("hamid ko 200 diye", Entry("c1", Type.DIYA, 200.0, Cat.UDHAAR, "Loans", "Hamid Akram", "", now, now))
+                assertNull(text, say(text))
+                assertTrue("$text used $tools", "update_entries" !in tools)
+            }
+        }
+        Books().run {
+            saved("petrol 60", Entry("c1", Type.KHARCHA, 60.0, Cat.TRANSPORT, "Petrol", "", "", now, now))
+            assertEquals("What should it be: the amount, the day or the person?", say("nahi")?.text)
+            say("70 tha")
+            assertEquals(70.0, byId("c1")!!.amount, 0.0)
+        }
+        Books().run {
+            saved("hamid ko 200 diye", Entry("c1", Type.DIYA, 200.0, Cat.UDHAAR, "Loans", "Hamid Akram", "", now, now))
+            say("acha ye kal ka tha")
+            assertEquals(dayOf(now - day), dayOf(byId("c1")!!.date))
+        }
+    }
+
+    /** "parso ka nahi kal ka tha": the day said, never the one denied. */
+    @Test
+    fun aDeniedDayIsNotTheNewOne() {
+        listOf("ye parso ka nahi kal ka tha", "aaj nahi kal", "ye aaj ka nahi tha kal ka tha", "not today, yesterday", "arey ye to kal ki thi aaj ki nahi").forEach { text ->
+            Books().run {
+                saved("doodh 120", Entry("c1", Type.KHARCHA, 120.0, Cat.KHANA, "Doodh", "", "", now, now))
+                say(text)
+                assertEquals(text, dayOf(now - day), dayOf(byId("c1")!!.date))
+            }
+        }
+    }
+
+    /** A category correction sets the category of the entries meant: "ghar ka kharcha" is no person, "60" picks one petrol, "transport se food mein" goes to Food. */
+    @Test
+    fun categoryCorrectionsSetTheRightCategory() {
+        mapOf("ye ghar ka kharcha tha" to Cat.GHAR, "category khana nahi ghar ka kharcha hai" to Cat.GHAR, "ye personal kharcha tha" to Cat.PERSONAL).forEach { (text, cat) ->
+            Books().run {
+                saved("doodh 120", Entry("c1", Type.KHARCHA, 120.0, Cat.KHANA, "Doodh", "", "", now, now))
+                say(text)
+                assertEquals(text, cat, byId("c1")!!.category); assertEquals(text, "", byId("c1")!!.person)
+            }
+        }
+        Books().run { say("petrol 60 ko food mein daal do"); assertEquals(Cat.KHANA, byId("x1")!!.category); assertEquals(Cat.TRANSPORT, byId("x5")!!.category) }
+        Books().run { say("petrol ko transport se food mein kar do"); assertEquals(Cat.KHANA, byId("x1")!!.category); assertEquals(Cat.KHANA, byId("x5")!!.category) }
+        Books().run { say("tea ko food se transport me daal do"); assertEquals(Cat.TRANSPORT, byId("x3")!!.category) }
+        Books().run { saved("hamid ko 500 diye", Entry("c1", Type.DIYA, 500.0, Cat.UDHAAR, "Loans", "Hamid Akram", "", now, now)); say("wo ghar gaya tha"); assertEquals(Type.DIYA, byId("c1")!!.type) }
+    }
+
+    /** An older entry's day, category or kind, and the newest one's amount, are changed, never saved as a new entry or looked up. */
+    @Test
+    fun olderEntriesGetANewDayCategoryOrKind() {
+        Books().run { say("tea ki category transport kar do"); assertEquals(Cat.TRANSPORT, byId("x3")!!.category) }
+        Books().run { say("tea wali entry kal ki nahi parso ki thi"); assertEquals(dayOf(now - 2 * day), dayOf(byId("x3")!!.date)) }
+        Books().run { say("tea ki date kal se aaj kar do"); assertEquals(dayOf(now), dayOf(byId("x3")!!.date)) }
+        Books().run { say("tea ko kharche se income mein kar do"); assertEquals(Type.AAMDANI, byId("x3")!!.type) }
+        Books().run { say("salary kharcha thi income nahi"); assertEquals(Type.KHARCHA, byId("i1")!!.type) }
+        Books().run { say("aakhri entry 50 ki kar do"); assertEquals(50.0, byId("x3")!!.amount, 0.0); assertEquals(base, entries.map { it.id }.toSet()) }
+        Books().run { say("60 aur 5 wali entry other me move kr do"); assertEquals(Cat.OTHER, byId("x1")!!.category); assertEquals(Cat.OTHER, byId("x3")!!.category); assertEquals(60.0, byId("x1")!!.amount, 0.0) }
+        // Talk with a day, a person or a thing changes nothing.
+        listOf("kal hamid aaya tha", "aaj chai bohat achi thi", "kal ka din acha tha", "last time galat hua tha", "petrol pump wala galat tha").forEach { text ->
+            Books().run { say(text); assertTrue("$text used $tools", "update_entries" !in tools) }
+        }
+    }
+
+    /** "petrol wali entry galat hai": which one, then what should it be; the answer changes it. */
+    @Test
+    fun aWrongEntryIsAskedAbout() = Books().run {
+        assertEquals("Which one: Petrol 60 (${SimpleDateFormat("d MMM", Locale.US).format(Date(now - 2 * day))}) or Petrol 80 (${SimpleDateFormat("d MMM", Locale.US).format(Date(now - 35 * day))})?",
+            say("petrol wali entry galat hai")?.text)
+        assertTrue(say("60 wali")!!.text.startsWith("What should it be for Petrol 60"))
+        say("70 kar do")
+        assertEquals(70.0, byId("x1")!!.amount, 0.0)
+        assertEquals(80.0, byId("x5")!!.amount, 0.0)
     }
 }
