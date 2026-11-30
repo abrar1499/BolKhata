@@ -355,10 +355,44 @@ object Parser {
         )
     }
 
+    private const val MULT = "crore|karor|karod|lakhs|lakh|lacs|lac|hazaar|hazzar|hazar|hajar|hzar|hzr|thousand|hundred|sau"
+    /** Words that count something other than money: "2 hazar 3 bori" is two numbers. */
+    private const val COUNTED = "kg|kilo|kilos|bori|boriyan|bag|bags|litre|liter|ltr|dozen|darjan|truck|trolley|ton|tons|din|day|days|mahine|month|months|saal|sal|year|years|baje|bje|ghante|ghanta|hour|hours|log|bande|minute|minutes|tareekh|date"
+    private val AMOUNT_PARTS = Regex("""(?<![\p{L}\d.])\d+(?:\.\d+)?\s*(?:$MULT)(?![\p{L}])(?:\s+\d+(?:\.\d+)?(?:\s*(?:$MULT))?(?![\p{L}\d.])(?!\s*(?:$COUNTED)(?![\p{L}])))+""", RegexOption.IGNORE_CASE)
+    private val AMOUNT_PART = Regex("""(\d+(?:\.\d+)?)\s*(\p{L}*)""")
+
+    /** "15 ka nashta daal do", "ڈال دو": put it (in the books), not daal the lentils. */
+    private val PUT = Regex("""(?<![\p{L}])(?:daal|dal|daalo|dalo|ڈال)\s+(?:do|dou|dein|den|dain|dena|diya|dijiye|دو|دیں)(?![\p{L}])|(?<![\p{L}])(?:daldo|daaldo)(?![\p{L}])""", RegexOption.IGNORE_CASE)
+
+    /** "5 hazar 500", "1 lakh 20 hazar", "3 sau 50": one amount said in parts, written whole ("5500"); "2 hazar 3000" stays two. */
+    fun joinAmounts(text: String): String = AMOUNT_PARTS.replace(text) { m ->
+        val parts = AMOUNT_PART.findAll(m.value).map { it.groupValues[1].toDouble() to it.groupValues[2].lowercase() }.toList()
+        var total = 0.0
+        var size = Double.MAX_VALUE
+        var used = 0
+        for ((n, word) in parts) {
+            val x = when {
+                word.isEmpty() -> 1.0
+                word.startsWith("cr") || word.startsWith("kar") -> 10_000_000.0
+                word.startsWith("la") -> 100_000.0
+                word == "sau" || word == "hundred" -> 100.0
+                else -> 1000.0
+            }
+            // "5000 hazar": a number already in thousands with "hazar" after it is that number.
+            val v = if (x == 1000.0 && n >= 1000) n else n * x
+            if (x >= size || v >= size) break
+            total += v
+            size = x
+            used++
+        }
+        fun plain(d: Double) = if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
+        if (used < 2) m.value else plain(total) + parts.drop(used).joinToString("") { " " + plain(it.first) + if (it.second.isEmpty()) "" else " " + it.second }
+    }
+
     fun parse(input: String, now: Long = System.currentTimeMillis()): Result {
         parseStructuredBankAlert(input, now)?.let { return Result(listOf(it), emptyList()) }
         // "2 hazar" -> "2000" before the number words are read, so it is not seen as "2" and "1000".
-        val joined = digitMult.replace(normalizeDigits(input)) { m ->
+        val joined = digitMult.replace(joinAmounts(PUT.replace(normalizeDigits(input), " "))) { m ->
             val n = m.groupValues[1].replace(",", "").toDoubleOrNull() ?: return@replace m.value
             val w = m.groupValues[2].lowercase()
             val x = when {
@@ -837,9 +871,35 @@ object Parser {
     )
     private val monthAlt = months.keys.joinToString("|")
     private const val DATE_WORDS = "date|tareekh|tarikh|tarekh|tareek|tarik|tarix|تاریخ"
+    /** "pichle juma", "last friday", "guzishta 5 tareekh": the latest one before now. */
+    private const val LAST_WORDS = "pichle|pichhle|pichly|pichlay|pichla|pichli|pichhli|guzishta|guzashta|last|previous|on"
 
-    /** Finds a date anywhere in the sentence, returns it and the sentence without the date words. */
-    fun extractDate(text: String, now: Long): Pair<Long?, String> {
+    /** The days of the week as said, by [Calendar] day. */
+    private val dayOfWeek = mapOf(
+        "sunday" to Calendar.SUNDAY, "itwar" to Calendar.SUNDAY, "itwaar" to Calendar.SUNDAY, "etwar" to Calendar.SUNDAY,
+        "monday" to Calendar.MONDAY, "peer" to Calendar.MONDAY, "pir" to Calendar.MONDAY, "somwar" to Calendar.MONDAY,
+        "tuesday" to Calendar.TUESDAY, "mangal" to Calendar.TUESDAY, "mangalwar" to Calendar.TUESDAY,
+        "wednesday" to Calendar.WEDNESDAY, "budh" to Calendar.WEDNESDAY, "budhwar" to Calendar.WEDNESDAY,
+        "thursday" to Calendar.THURSDAY, "jumerat" to Calendar.THURSDAY, "jumeraat" to Calendar.THURSDAY, "jumairat" to Calendar.THURSDAY,
+        "friday" to Calendar.FRIDAY, "juma" to Calendar.FRIDAY, "jumma" to Calendar.FRIDAY, "jummah" to Calendar.FRIDAY, "jumah" to Calendar.FRIDAY,
+        "jumay" to Calendar.FRIDAY, "jummay" to Calendar.FRIDAY, "jume" to Calendar.FRIDAY, "jumme" to Calendar.FRIDAY, "jumey" to Calendar.FRIDAY,
+        "saturday" to Calendar.SATURDAY, "sanichar" to Calendar.SATURDAY
+    )
+
+    /** True when [word] names a day of the week ("juma", "friday"). */
+    fun isWeekday(word: String) = word.lowercase() in dayOfWeek
+
+    /**
+     * A day of the week said as a day: after "pichle"/"last", or before "ko", "ke din", "wale din" or an amount ("saturday 800
+     * ka kapra"), or last in the message. Not "juma khan ko", "peer sahab ko": there it is a name.
+     */
+    private val WEEKDAY = dayOfWeek.keys.joinToString("|").let { days ->
+        val said = """(?:\s+(?:ko|ku|(?:ke|k|kay|wale|wali|wala|walay)\s+din|din)(?!\p{L}))"""
+        Regex("""(?<!\p{L})(?:($LAST_WORDS)\s+($days)$said?(?!\p{L})|($days)(?:$said|(?=\s*(?:\d|ka\b|ki\b|ke\b|$|[,.]))))""")
+    }
+
+    /** Finds a date anywhere in the sentence, returns it and the sentence without the date words; [weekdays] false leaves day names alone (someone saved is called so). */
+    fun extractDate(text: String, now: Long, weekdays: Boolean = true): Pair<Long?, String> {
         val lower = text.lowercase()
         val today = Calendar.getInstance().apply { timeInMillis = now }
         val thisYear = today.get(Calendar.YEAR)
@@ -870,8 +930,8 @@ object Parser {
                 return fixed to cut(m.range)
             }
         }
-        // 14 date / 14 tareekh / tareekh 14
-        val dayOnly = Regex("""(?<![\d,.])(\d{1,2})\s*(?:st|nd|rd|th)?\s*(?:$DATE_WORDS)(?!\p{L})""").find(lower)
+        // 14 date / 14 tareekh / tareekh 14 / pichli 5 tareekh ko
+        val dayOnly = Regex("""(?<![\d,.])(?:(?<!\p{L})(?:$LAST_WORDS)\s+)?(\d{1,2})\s*(?:st|nd|rd|th)?\s*(?:$DATE_WORDS)(?!\p{L})(?:\s+(?:ko|ku)(?!\p{L}))?""").find(lower)
             ?: Regex("""(?<!\p{L})(?:$DATE_WORDS)\s*(?:ko\s+)?(\d{1,2})(?!\d)""").find(lower)
         dayOnly?.let { m ->
             val day = m.groupValues[1].toInt()
@@ -889,10 +949,21 @@ object Parser {
             if (ms != null && ms > now + 86_400_000L) ms = build(m.groupValues[1].toInt(), month, thisYear - 1)
             if (ms != null) return ms to cut(m.range)
         }
-        // 3 din pehle / 3 days ago / 1 hafta pehle
-        Regex("""(?<!\d)(\d{1,2})\s*(din|days?|دن|hafta|hafte|haftay|weeks?|ہفتہ|ہفتے)\s*(?:pehle|pehlay|pehly|pehli|pahle|pahly|phle|phly|pehley|ago|qabl|پہلے)""").find(lower)?.let { m ->
-            val week = m.groupValues[2].startsWith("haft") || m.groupValues[2].startsWith("week") || m.groupValues[2].startsWith("ہفت")
-            return (now - m.groupValues[1].toLong() * (if (week) 7 else 1) * 86_400_000L) to cut(m.range)
+        // 3 din pehle / 3 days ago / 1 hafta pehle / ek hafta pehle / aaj se 3 din pehle
+        Regex("""(?<![\d\p{L}])(?:(?:aaj|aj|today)\s+(?:se|say|sy)\s+)?(?:(\d{1,2})|(ek|aik|one|a))?\s*(din|days?|دن|hafta|hafte|haftay|weeks?|ہفتہ|ہفتے)\s*(?:pehle|pehlay|pehly|pehli|pahle|pahly|phle|phly|pehley|ago|qabl|پہلے)""").find(lower)?.let { m ->
+            val week = m.groupValues[3].startsWith("haft") || m.groupValues[3].startsWith("week") || m.groupValues[3].startsWith("ہفت")
+            // "kuch din pehle" names no day; "hafta pehle" is a week.
+            val n = m.groupValues[1].toLongOrNull() ?: if (m.groupValues[2].isNotEmpty() || week) 1L else return@let
+            return (now - n * (if (week) 7 else 1) * 86_400_000L) to cut(m.range)
+        }
+        // pichle juma / friday ko / itwar ke din: the latest such day (a week back when it is today and "pichle" is said).
+        if (weekdays) WEEKDAY.find(lower)?.let { m ->
+            val last = m.groupValues[1]
+            val day = m.groupValues[2].ifEmpty { m.groupValues[3] }
+            // "peer" (Monday) only as a day said so: "peer ko", "pichle peer"; "peer sahab" is someone.
+            if (day in setOf("peer", "pir") && last.isEmpty() && m.value.trim() == day) return@let
+            val back = ((today.get(Calendar.DAY_OF_WEEK) - dayOfWeek.getValue(day) + 7) % 7).let { if (it == 0 && last.isNotEmpty() && last != "on") 7 else it }
+            return (now - back * 86_400_000L) to cut(m.range)
         }
         // parson / kal / yesterday
         if (Regex("""(?<!\p{L})(?:parson|parso|parsu|parsun|parsoon|parsun|prso|prson|prsu|parsoun|پرسوں)(?!\p{L})""").containsMatchIn(lower)) return (now - 2 * 86_400_000L) to text

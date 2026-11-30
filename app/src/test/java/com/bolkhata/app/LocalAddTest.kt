@@ -432,6 +432,89 @@ class LocalAddTest {
         Books().run { assertTrue(say("maine mohsin ko sare paise de diye")?.text.orEmpty().let { "settle" !in it }); assertTrue(added.isEmpty()) }
     }
 
+    /** The latest [weekday] up to today (a week back when today is one and [last] is said). */
+    private fun latest(weekday: Int, last: Boolean = false): String {
+        val c = java.util.Calendar.getInstance().apply { timeInMillis = now }
+        val back = ((c.get(java.util.Calendar.DAY_OF_WEEK) - weekday + 7) % 7).let { if (it == 0 && last) 7 else it }
+        return dayOf(now - back * day)
+    }
+
+    @Test fun aWeekdayIsTheDayNotAPerson() {
+        saves("jumma ko 500 ka petrol") { has(Type.KHARCHA, amount = 500.0, cat = Cat.TRANSPORT) && dayOf(added[0].date) == latest(java.util.Calendar.FRIDAY) }
+        saves("pichle itwar ko 50 ki chai pi") { has(Type.KHARCHA, amount = 50.0, item = "chai") && dayOf(added[0].date) == latest(java.util.Calendar.SUNDAY, true) }
+        saves("last friday lunch 600") { has(Type.KHARCHA, amount = 600.0, item = "lunch") && added[0].item.equals("Lunch", true) }
+        saves("pichli 5 tareekh ko kiraya 15000") { has(Type.KHARCHA, amount = 15_000.0, cat = Cat.RENT) && added[0].person.isBlank() }
+        saves("aaj se 3 din pehle 250 ka doodh") { has(Type.KHARCHA, amount = 250.0) && dayOf(added[0].date) == dayOf(now - 3 * day) }
+        // Someone named with the day stays the person.
+        saves("hamid ko juma ko 500 diye") { has(Type.DIYA, "Hamid Akram", 500.0) && dayOf(added[0].date) == latest(java.util.Calendar.FRIDAY) }
+    }
+
+    @Test fun scriptWordsReadWhole() {
+        saves("कमीशन आया 1500") { has(Type.AAMDANI, amount = 1_500.0, item = "commission") }
+        saves("آج میں 15 کا ناشتہ ڈال دو") { has(Type.KHARCHA, amount = 15.0, item = "nashta") }
+        saves("आज का तीस रुपये लंच और पंद्रह रुपये डिनर लिख दो", 2) { has(Type.KHARCHA, amount = 30.0, item = "lunch") && has(Type.KHARCHA, amount = 15.0, item = "dinner") }
+    }
+
+    @Test fun putItInIsNoLentils() {
+        saves("15 ka nashta daal do") { has(Type.KHARCHA, amount = 15.0, item = "nashta") }
+        saves("dukan pe 200 ki dal li") { has(Type.KHARCHA, amount = 200.0, item = "dal") }
+    }
+
+    @Test fun hereIsTheAccountJustShown() = Books().run {
+        val shown = """{"persons":["Salim Khan"]}"""
+        LocalAgent.run("yahan par 300 diye likh do", host, now, previous = shown)
+        LocalAgent.run("500 cash received me dal do", host, now, previous = shown)
+        assertTrue(added.map { it.type.name + " " + it.person + " " + it.amount }.toString(), has(Type.DIYA, "Salim Khan", 300.0) && has(Type.WAPIS_MILA, "Salim Khan", 500.0))
+        assertEquals(2, added.size)
+    }
+
+    @Test fun hereWithNoAccountShownIsNoEntry() = leaves("yahan par 300 diye likh do")
+
+    @Test fun anAmountSaidInPartsIsOne() {
+        saves("hamid ko 2 hazar 500 diye") { has(Type.DIYA, "Hamid Akram", 2_500.0) }
+        saves("5 hazar 500 ka rashan") { has(Type.KHARCHA, amount = 5_500.0) }
+    }
+
+    @Test fun goodsByCountAndThePriceOfOne() {
+        saves("50 bori cement 1200 ki") { has(Type.KHARCHA, amount = 60_000.0, qty = 50.0, item = "cement") }
+        saves("10 kg cheeni 150 ki kg") { has(Type.KHARCHA, amount = 1_500.0, qty = 10.0) }
+        saves("50 bags cement bought at 1200 each") { has(Type.KHARCHA, amount = 60_000.0, qty = 50.0) }
+        saves("adha kilo gosht 800") { has(Type.KHARCHA, amount = 800.0, qty = 0.5, item = "gosht") && added[0].unit == "kilo" }
+        saves("20 bori khaad 3500 ki li tariq traders se") { has(Type.PURCHASE, "Tariq Traders", 70_000.0, qty = 20.0) }
+        saves("bought 20 bags cement from tariq traders at 1200 each") { has(Type.PURCHASE, "Tariq Traders", 24_000.0, qty = 20.0) }
+        saves("1000 eent li tariq traders se 11000 ke hisab se") { has(Type.PURCHASE, "Tariq Traders", 11_000.0, qty = 1_000.0) }
+        saves("aaj 2000 eent bechi cash 12500 rate") { has(Type.SALE, amount = 25_000.0, qty = 2_000.0) && added[0].paid }
+        // A whole price said as one stays the price.
+        saves("5 kg cheeni 750 ki") { has(Type.KHARCHA, amount = 750.0, qty = 5.0) }
+        saves("tariq traders se 50 bori cement 60000 ki li") { has(Type.PURCHASE, "Tariq Traders", 60_000.0, qty = 50.0) }
+        saves("nargis ko 2000 eent 24000 ki di") { has(Type.SALE, "Nargis Salim Rashid", 24_000.0) }
+    }
+
+    @Test fun aRateSaidAfterTheCount() {
+        saves("hamid nay 5000 kachi int bnai 1100 k hisab sy") { has(Type.PURCHASE, "Hamid Akram", 5_500.0, qty = 5_000.0) }
+        saves("hamid ne 5 hazar eent banai 1100 k hisab se") { has(Type.PURCHASE, "Hamid Akram", 5_500.0, qty = 5_000.0) }
+        saves("حامد نے 5000 کچی اینٹ بنائی 1100 کے حساب سے") { has(Type.PURCHASE, "Hamid Akram", 5_500.0) }
+        // Near the last rate (300 per 1000), far from a whole price: the rate.
+        saves("zubair ki 8000 bharai 0.35 rupay") { has(Type.PURCHASE, "Zubair Latif", 2_800.0, qty = 8_000.0) }
+        saves("hamid ne 5000 eent banai 1000 ke hisab se phir 3000 aur banai", 2) { has(Type.PURCHASE, "Hamid Akram", 3_000.0, qty = 3_000.0) }
+        saves("nargis ko 1000 pakki eent di 12000 ke hisab se 5000 cash liye", 2) {
+            has(Type.SALE, "Nargis Salim Rashid", 12_000.0) && has(Type.WAPIS_MILA, "Nargis Salim Rashid", 5_000.0) && added.none { it.paid }
+        }
+    }
+
+    @Test fun aRateIsAskedForTheThingWithNone() = Books().run {
+        keepRate = false
+        assertEquals("What rate for 500 Kachi eent?", say("nargis ko 1000 pakki eent aur 500 kachi eent bechi")?.text)
+        assertEquals("What rate for 5 Cheeni?", say("hamid ko 5 kg cheeni di")?.text)
+        assertEquals("What rate for 10000 Bharai (last 300 per 1000)?", say("zubair ne das hazar eent bhari")?.text)
+        assertEquals("What rate for 2000 Pakki eent (last 12000 per 1000)?", say("2000 pakki eent bechi")?.text)
+        assertTrue(added.isEmpty())
+        // A new message instead of the rate: only that is saved.
+        say("hamid ne 5000 kachi eent banai")
+        say("petrol 500")
+        assertEquals(listOf(Type.KHARCHA), added.map { it.type })
+    }
+
     @Test fun praiseIsNoNewAccount() = Books().run {
         val before = setup.people
         assertEquals("Good to hear!", LocalAgent.run("nargis bahut achi customer hai", host, now)?.text)

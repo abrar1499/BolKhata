@@ -559,6 +559,54 @@ class NativeChatEngineTest {
 
 }
 
+    /** Days back from [now] (a Friday) of the day said in [text]; null when none. */
+    private fun back(text: String) = Parser.extractDate(text, now).first?.let { Math.round((now - it) / 86_400_000.0) }
+
+    @Test fun aWeekdayIsTheLatestSuchDayNeverAName() {
+        assertEquals(0L, back("juma ko 500 ka petrol"))
+        assertEquals(7L, back("pichle juma 15 ka nashta"))
+        assertEquals(5L, back("itwar ko 700 ka gosht"))
+        assertEquals(1L, back("guzishta jumeraat ko 300 ka khana"))
+        assertEquals(6L, back("saturday 800 ka kapra"))
+        assertEquals(1L, back("electricity bill 3500 paid last thursday"))
+        assertEquals(7L, back("ek hafta pehle 1000 ka rashan"))
+        assertEquals(3L, back("aaj se 3 din pehle 250 ka doodh"))
+        // The day's words are cut from what was bought.
+        assertEquals("15 ka nashta", Parser.extractDate("pichle juma ko 15 ka nashta", now).second.trim())
+        assertEquals("kiraya 15000", Parser.extractDate("pichli 5 tareekh ko kiraya 15000", now).second.trim())
+        // Someone's name, not a day; and no day said.
+        assertEquals(null, back("juma khan ko 500 diye"))
+        assertEquals(null, back("peer sahab ko 500 diye"))
+        assertEquals(null, back("kuch din pehle chai 50"))
+        // The older rules date it too, and save no one called "Jumma".
+        val e = Parser.parse("jumma ko 500 ka petrol", now).entries.single()
+        assertEquals(500.0, e.amount, 0.01)
+        assertTrue(e.person.isBlank() && now - e.date < 86_400_000L)
+    }
+
+    @Test fun anAmountSaidInPartsIsOne() {
+        assertEquals("5500 ka rashan", Parser.joinAmounts("5 hazar 500 ka rashan"))
+        assertEquals("120000 ki car repair", Parser.joinAmounts("1 lakh 20 hazar ki car repair"))
+        assertEquals("350 ki dawai", Parser.joinAmounts("3 sau 50 ki dawai"))
+        // A count after it, or a bigger number, is its own.
+        assertEquals("2 hazar 3 bori cement", Parser.joinAmounts("2 hazar 3 bori cement"))
+        assertEquals("2 hazar 3000", Parser.joinAmounts("2 hazar 3000"))
+        assertEquals(5500.0, Parser.parse("5 hazar 500 ka rashan", now).entries.single().amount, 0.01)
+        // "daal do" is putting it in the books, not lentils.
+        assertEquals(Cat.KHANA, Parser.parse("15 ka nashta daal do", now).entries.single().category)
+        assertFalse(Parser.parse("15 ka nashta daal do", now).entries.single().item.contains("Groceries"))
+    }
+
+    @Test fun scriptWordsAreReadAsTheAppKnowsThem() {
+        assertTrue(Translit.toRoman("कमीशन आया 1500").startsWith("commission "))
+        assertTrue(Translit.toRoman("کمیشن آیا 1500").startsWith("commission "))
+        assertEquals("aaj 30 ka dinner", Translit.toRoman("आज 30 का डिनर"))
+        assertEquals("tees rupaye lunch", Translit.toRoman("तीस रुपये लंच"))
+        assertEquals("hamid ko 2000 advance diya", Translit.toRoman("हामिद को 2000 एडवांस दिया"))
+        assertEquals("juma ko 500 ka petrol", Translit.toRoman("جمعہ کو 500 کا پیٹرول"))
+        assertTrue(Translit.toRoman("نرگس کو 2000 پکی اینٹ دی 12000 کے حساب سے").endsWith("pakki eent di 12000 ke hisab se"))
+    }
+
     // ---- talk with a number is no new entry for the older rules either (no AI)
 
     @Test fun talkWithANumberIsNeverANewEntry() {

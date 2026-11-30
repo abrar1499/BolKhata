@@ -48,7 +48,7 @@ object Translit {
         "جو" to "jo", "اس" to "os", "اسکی" to "oski", "کی" to "ki", "کا" to "ka", "کے" to "ke",
         "ہے" to "hai", "ہیں" to "hain", "میں" to "mein", "کو" to "ko", "سے" to "se", "پر" to "par",
         "کر" to "kar", "کرو" to "karo", "خرچہ" to "kharcha", "آمدنی" to "aamdani",
-        "تنخواہ" to "tankhwah", "پٹرول" to "petrol", "کرایہ" to "kiraya", "کھانا" to "khana",
+        "تنخواہ" to "tankhwah", "پٹرول" to "petrol", "پیٹرول" to "petrol", "کرایہ" to "kiraya", "کھانا" to "khana",
         "رقم" to "raqam", "ادھار" to "udhaar", "نقد" to "naqad", "کیش" to "cash", "بینک" to "bank",
         "ریال" to "riyal", "روپے" to "rupay", "درہم" to "dirham",
         "مجھے" to "mujhe", "مجھ" to "mujh", "میرا" to "mera", "میری" to "meri", "میرے" to "mere",
@@ -59,7 +59,21 @@ object Translit {
         "کیا" to "kya", "حال" to "hal", "یار" to "yar", "اور" to "aur", "تو" to "to", "والا" to "wala", "والی" to "wali",
         "ٹھیک" to "theek", "صحیح" to "sahi", "لیکن" to "lekin", "اردو" to "urdu", "انگلش" to "english", "رومن" to "roman",
         "وائس" to "voice", "سب" to "sab", "ساری" to "sari", "سارے" to "sare", "پرسوں" to "parson", "مہینے" to "mahine",
-        "مہینہ" to "mahina", "سال" to "saal", "لیا" to "liya", "لیے" to "liye", "واپس" to "wapas"
+        "مہینہ" to "mahina", "سال" to "saal", "لیا" to "liya", "لیے" to "liye", "واپس" to "wapas",
+        // Days of the week and day words: "جمعہ کو" is Friday, not a person.
+        "جمعہ" to "juma", "جمعے" to "jumay", "جمعرات" to "jumeraat", "اتوار" to "itwar", "پیر" to "peer", "منگل" to "mangal",
+        "بدھ" to "budh", "ہفتہ" to "hafta", "ہفتے" to "hafte", "دن" to "din", "پہلے" to "pehle", "گزشتہ" to "guzishta",
+        // English words and goods written in Urdu letters, as the app knows them.
+        "کمیشن" to "commission", "سیلری" to "salary", "سیلیری" to "salary", "فیس" to "fees", "ایڈوانس" to "advance", "بونس" to "bonus",
+        "حساب" to "hisab", "اینٹ" to "eent", "اینٹیں" to "eent", "پکی" to "pakki", "کچی" to "kachi", "بنائی" to "banai", "ریٹ" to "rate",
+        "ڈال" to "daal", "ناشتہ" to "nashta", "لنچ" to "lunch", "ڈنر" to "dinner"
+    )
+
+    /** Hindi-script words the letters alone get wrong ("तीस" is 30, not "tis"; "डिनर" is dinner, not the dinar): the word the app knows. */
+    private val hindiFixes = mapOf(
+        "तीस" to "tees", "तीन" to "teen", "बीस" to "bees", "पच्चीस" to "pachees", "चालीस" to "chalees", "पचास" to "pachas",
+        "लंच" to "lunch", "डिनर" to "dinner", "ब्रेकफास्ट" to "breakfast", "दोपहर" to "dopahar",
+        "कमीशन" to "commission", "सैलरी" to "salary", "सेलरी" to "salary", "फीस" to "fees", "एडवांस" to "advance", "बोनस" to "bonus"
     )
 
     /** Letter by letter, for Urdu words not in [urduFixes]; good enough for names ("نرگس" -> "nrgs" ~ "Nargis"). */
@@ -96,6 +110,7 @@ object Translit {
             }
         }
         if (!hasDevanagari(input)) return input
+        input = Regex("""[\u0900-\u097F]+""").replace(input) { hindiFixes[it.value] ?: it.value }
         val sb = StringBuilder()
         var i = 0
         // Joins the base letter and the nukta dot into one letter first.
