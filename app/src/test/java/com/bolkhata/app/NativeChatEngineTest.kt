@@ -627,6 +627,116 @@ class NativeChatEngineTest {
             assertEquals(q, "chat", read(q).kind)
     }
 
+    // ---- with no AI, the older engine answers talk with a line: no entry, change, delete or list
+
+    private val people = listOf("Hamid Akram", "Nargis Salim Rashid", "Salim Khan", "Salim Raza")
+    private val books = entries + listOf(
+        Entry("work", Type.PURCHASE, 20_000.0, Cat.PRODUCTION, "Kachi eent", "Hamid Akram", "", now, now, qty = 20_000.0, unit = "1000", rate = 1_000.0),
+        Entry("sale", Type.SALE, 60_000.0, Cat.SALES, "Pakki eent", "Nargis Salim Rashid", "", now, now, qty = 5_000.0, unit = "1000", rate = 12_000.0)
+    )
+
+    private fun older(text: String) = NativeChatEngine.interpret(text, books, people, now = now)
+
+    @Test fun talkWithANumberIsNoEntry() {
+        for (q in listOf("mujhe 2 din se bukhar hai", "mera phone number 03001234567 hai", "5 minute ruko", "mera beta 10 saal ka hai",
+            "mere paas 5000 hain", "petrol 300 ka hai aaj kal?", "kya 500 ka petrol mehnga hai"))
+            assertEquals(q, "chat", older(q).kind)
+        for (q in listOf("chai 50", "kal 40 ka khana kha", "hamid ko 5000 diye", "petrol 60 aur chai 20", "nargis se 20000 wapis mile"))
+            assertEquals(q, "entry", older(q).kind)
+    }
+
+    @Test fun talkAboutAThingIsNoLookup() {
+        for (q in listOf("petrol mehnga ho gaya hai", "beta school gaya hai", "nargis ko phone karo", "bijli chali gayi", "kharcha pani chal raha hai",
+            "batao 300 ka khana zyada hai?", "1000 ka petrol kitne litre aata hai", "agar main 500 roz kharch karun to mahine ka kitna",
+            "aaj dukan 9 baje kholi", "kal se dukan kholo 8 baje", "find my phone", "search karo google pe", "pakistan ka capital kya hai",
+            "meeting ki summary likh do", "hisab chukta kar diya"))
+            older(q).let { assertEquals(q, "chat", it.kind); assertFalse(q, it.reply.startsWith("Spent")) }
+        for (q in listOf("petrol", "aaj ka kharcha", "is mahine ka kharcha kitna hai", "kal ka kharcha kya tha", "petrol dikhao", "pichle hafte ka petrol",
+            "last 5 entries", "is saal ka kharcha kholo"))
+            assertEquals(q, "ask", older(q).kind)
+    }
+
+    @Test fun moneyWithNoAmountAsksHowMuch() {
+        for (q in listOf("petrol dalwaya", "salary mil gayi", "bijli ka bill bhara"))
+            older(q).let { assertEquals(q, "chat", it.kind); assertTrue(q, it.reply.startsWith("How much?")) }
+        for (q in listOf("zubair ghar chala gaya", "cash in hand", "paise nahi hain", "samjh nahi aaya"))
+            older(q).let { assertEquals(q, "chat", it.kind); assertFalse(q, it.reply.startsWith("How much?")) }
+    }
+
+    @Test fun talkIsNoChangePlan() {
+        for (q in listOf("kal hamid ki shaadi hai", "hamid aaj kaam pe nahi aaya", "100% sahi hai", "kuch samajh nahi aa raha", "internet nahi chal raha",
+            "ye app bekar hai kuch samajh nahi aata"))
+            assertEquals(q, "chat", older(q).kind)
+        for (q in listOf("petrol 60 nahi 50 tha", "lunch nahi dinner tha", "petrol parson ka tha"))
+            assertEquals(q, "plan", older(q).kind)
+    }
+
+    @Test fun howToDeleteIsExplainedNotDone() {
+        for (q in listOf("entry kaise delete karte hain", "how do i delete an entry", "kya tum delete kar sakte ho", "delete wala button kahan hai"))
+            assertEquals(q, "To delete an entry, long-press it, then tap Delete.", older(q).reply)
+        for (q in listOf("chat kaise clear karte hain", "kya chat clear ho sakti hai", "chat clear karo"))
+            assertTrue(q, older(q).reply.startsWith("To clear the chat"))
+        assertEquals("delete", older("petrol wali entry delete karo").kind)
+        assertEquals("chat", older("purani baatein delete karo").kind)
+    }
+
+    @Test fun onlyAnEntryPointedAtIsReread() {
+        for (q in listOf("petrol pump wala galat tha", "last time galat hua tha"))
+            assertTrue(q, older(q).kind != "reread")
+        assertEquals("reread", older("petrol wali entry galat hai").kind)
+    }
+
+    @Test fun aPaymentIsSetOnlyOnASavedSaleOrPurchase() {
+        for (q in listOf("paise nahi hain", "mere paas paise nahi hain", "cash nahi hai abhi", "hamid aaj kaam par nahi aaya"))
+            assertEquals(q, "chat", older(q).kind)
+        assertEquals("entry", older("pakki eent ke pese nahi mile").kind)
+    }
+
+    @Test fun moneyOnAnAccountAsksWhichWayItWent() {
+        older("nargis ke khate mein 10000 jama kar do").let { assertEquals("chat", it.kind); assertTrue(it.reply, it.reply.startsWith("Did you give 10000 to Nargis Salim Rashid")) }
+        older("hamid ko customer khate mein daal do").let { assertEquals("chat", it.kind); assertTrue(it.reply, it.reply.contains("Customers")) }
+    }
+
+    @Test fun theAppsOwnWordsAreNoThingsAndHisabWithANumberIsNoReport() {
+        assertEquals(null, Parser.guessCategory("khata mein 500"))
+        assertEquals(Cat.KHANA, Parser.guessCategory("khaana 500")?.first)
+        assertTrue(Normalizer.normalize("hamid ko 10000 diye hisab mein").text.contains("hisab"))
+        assertTrue(Normalizer.normalize("1100 ke hisab se").text.contains("hisab"))
+        assertTrue(Normalizer.normalize("aaj ka hisab").text.contains("summary"))
+    }
+
+    @Test fun aNewNameIsNoChoiceOfSavedOnesThatSoundAlike() {
+        assertFalse(older("save kar lo Aslam ka number 03211234567").reply.startsWith("Which"))
+    }
+
+    @Test fun aSumIsWorkedOutAsTyped() {
+        assertEquals("2 plus 2 = 4", older("what is 2 plus 2").reply)
+        assertEquals("2 + 2 = 4", older("2 + 2").reply)
+    }
+
+    @Test fun theDayAskedAboutIsAnswered() {
+        // now is Friday 30 Oct 2026.
+        assertEquals("Yesterday was 29 Oct 2026, Thursday.", read("kal kaunsa din tha").reply)
+        assertEquals("Tomorrow is 31 Oct 2026, Saturday.", read("kal kaunsa din hai").reply)
+        assertEquals("The day before yesterday was 28 Oct 2026, Wednesday.", read("parson kya tareekh thi").reply)
+        assertEquals("Today is 30 Oct 2026, Friday.", read("aaj ki date kya hai").reply)
+        assertEquals("It is October 2026.", read("aaj kaun sa mahina hai").reply)
+        assertEquals("12:00 PM", read("time kya hua").reply)
+        assertFalse(read("kitne baje iftar hai").reply.contains("12:00"))
+    }
+
+    @Test fun howAreYouNeedsSomeoneToAskAbout() {
+        for (q in listOf("kaise ho", "aap kaise hain", "kya haal hai", "bhai sunao kya haal chaal hai sab theek ghar wale kaise hain"))
+            assertEquals(q, "Good, you?", read(q).reply)
+        // How to do something, or how something happened: never "how are you".
+        for (q in listOf("backup kaise lein", "currency kaise badlun", "ye kaise hua", "kaise?", "lahore ka mausam kaisa hai", "dark mode kaise lagaye"))
+            assertFalse(q, NativeChatEngine.isSmallTalk(q, now))
+        assertEquals("Hi! How can I help?", read("hi").reply)
+        // "itna hi?" is "only this much?", not hello.
+        assertFalse(NativeChatEngine.isSmallTalk("itna hi?", now))
+        assertTrue(read("itna hi?").reply != "Hi! How can I help?")
+    }
+
 class NativeChatEngineDayQuestionTest {
     private val now = Calendar.getInstance().apply {
         set(2026, Calendar.OCTOBER, 30, 12, 0, 0)

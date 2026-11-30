@@ -1015,8 +1015,8 @@ object LocalAdd : LocalAgent.Reader {
     private fun blocked(w: List<String>): Boolean {
         if ("?" in w || w.any { it in askWords || it in editWords || it in noWords } || plan(w) || filter(w) || checking(w)) return true
         if (negated(w)) return true
-        // "hisab" is a question unless it is a rate: "1100 ke hisab se".
-        if (w.indices.any { w[it] in rateWords && w[it] != "rate" && w.getOrNull(it + 1) !in fromWords }) return true
+        // "hisab" is a question unless it is a rate ("1100 ke hisab se") or the account money went into.
+        if (w.indices.any { w[it] in rateWords && w[it] != "rate" && w.getOrNull(it + 1) !in fromWords && !intoAccount(w, it) }) return true
         val command = w.indices.any { i -> (w[i] in setOf("kar", "kr", "bana", "bna") && w.getOrNull(i + 1) in setOf("do", "dein", "den", "dena", "dijiye", "dain")) || w[i] in commandWords }
         val entry = w.any { it.startsWith("entr") }
         val save = w.any { it in saveWords }
@@ -1028,6 +1028,10 @@ object LocalAdd : LocalAgent.Reader {
         if (w.firstOrNull() in setOf("ye", "yeh", "yah", "is", "isko", "ise", "wo", "woh") && w.any { it in setOf("tha", "thi", "the", "thay") }) return true
         return false
     }
+
+    /** "10000 diye hisab mein": the "hisab" at [i] is the account money given or taken went into, not a question. */
+    private fun intoAccount(w: List<String>, i: Int) =
+        w.getOrNull(i + 1) in setOf("me", "mein", "men", "main", "mai") && w.any { it in giveWords || it in getWords || it in returnWords }
 
     /** A plan, wish or choice, not money that moved: "dalwana hai", "le lun", "karunga", "lun ga", "sochta hun", "500 ya 1000", "i want". */
     private fun plan(w: List<String>): Boolean = w.indices.any { i ->
@@ -1168,7 +1172,8 @@ object LocalAdd : LocalAgent.Reader {
             checking(w) -> "Nothing saved. To check, ask like 'hamid ka hisab'."
             negated(w) -> "Okay, nothing saved."
             w.any { it in doubtWords } -> "Not sure? Tell me once you are, and I'll save it."
-            filter(w) || "?" in w || w.any { it in askWords || (it in rateWords && it != "rate") || it.startsWith("report") || it.startsWith("entr") } -> QUESTION
+            filter(w) || "?" in w || w.indices.any { i -> val x = w[i]
+                x in askWords || (x in rateWords && x != "rate" && !intoAccount(w, i)) || x.startsWith("report") || x.startsWith("entr") } -> QUESTION
             // As here, money with no one and nothing named ("500 ka", "maine 500 diye") is no entry either.
             split(w).all { cl ->
                 val x = cl.filter { it !in dayWords }
@@ -1177,6 +1182,12 @@ object LocalAdd : LocalAgent.Reader {
             } -> ""
             else -> null
         }
+    }
+
+    /** Whether [text] says money moved ("petrol dalwaya", "salary mil gayi"), not a plan, a "nahi" or a question: then how much is asked. */
+    fun saysDone(text: String): Boolean {
+        val w = words(prepare(text, text))
+        return w.indices.any { done(w, it) } && !plan(w) && !negated(w) && "?" !in w && w.none { it in askWords }
     }
 
     // ---------- answers to the app's own questions ----------

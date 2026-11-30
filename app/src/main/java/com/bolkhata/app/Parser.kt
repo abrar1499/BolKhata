@@ -749,6 +749,9 @@ object Parser {
         return if (e.category == Cat.TRANSPORT && repairWords.any { matches(it, t, words) }) "Car repair" else "Other"
     }
 
+    /** The app's own words for its books and entries: never a misspelt thing. */
+    private val bookWords = setOf("khata", "khaata", "khate", "khaate", "khatay", "hisab", "hisaab", "entry", "entri", "account")
+
     /** Words that are never the thing money was spent on. */
     private val notThings = setOf(
         "rpy", "rupay", "rupaye", "rupees", "rupee", "rs", "riyal", "riyals", "sar", "pkr", "aj", "aaj", "kal", "mene", "maine", "main", "ne",
@@ -786,11 +789,12 @@ object Parser {
         Lexicon.thing(words)?.let { return it }
         if (carWords.any { matches(it, t, words) }) return Cat.TRANSPORT to "Car (other)"
         if (phoneWords.any { matches(it, t, words) }) return Cat.MOBILE to "Mobile recharge"
-        // Second pass: allow one wrong letter in longer words (petrl, bottel, choclate…)
+        // Second pass: allow one wrong letter in longer words (petrl, bottel, choclate…); the app's own words ("khata" is no
+        // "khana") never count.
         rules.firstOrNull { rule ->
             rule.keys.any { k ->
                 !k.contains(' ') && k.length >= 5 &&
-                    words.any { w -> w.length >= 5 && distance(w, k) <= (if (k.length >= 8) 2 else 1) }
+                    words.any { w -> w.length >= 5 && w !in bookWords && distance(w, k) <= (if (k.length >= 8) 2 else 1) }
             }
         }?.let { return it.cat to it.item }
         return null

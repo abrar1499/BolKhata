@@ -67,6 +67,12 @@ class LocalAddTest {
         saves("javed ko 300 diya") { has(Type.DIYA, "Mohsin Javed", 300.0) }
     }
 
+    @Test fun hisabMeinAfterGivingIsTheirAccount() {
+        saves("mohsin ko 1000 diye hisab mein") { has(Type.DIYA, "Mohsin Javed", 1000.0) }
+        // Put on the account with no giving or taking said: which way is not known, so nothing is saved.
+        Books().run { say("mohsin ke hisab mein 1000 daal do"); assertTrue(added.isEmpty()) }
+    }
+
     @Test fun putOnSomeonesNameIsGiven() {
         saves("mohsin k nam 1000 likho") { has(Type.DIYA, "Mohsin Javed", 1000.0) }
         saves("mohsin ke naam 1000 likh do") { has(Type.DIYA, "Mohsin Javed", 1000.0) }
