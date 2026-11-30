@@ -366,7 +366,11 @@ object NativeChatEngine {
         val writes = has(words, setOf("likh", "likho", "likhdo", "likhna", "likhen", "likhein", "add", "save", "darj")) ||
             (has(words, setOf("khaya", "khaye", "khayi", "piya", "kiya", "kia", "liya", "lia", "kharida", "khareeda", "bhara")) &&
                 !has(words, setOf("kitna", "kitne", "kitni", "how", "much", "total", "sum", "show", "dikhao", "batao")) && !text.trim().endsWith("?"))
-        if (writes && text.any(Char::isDigit)) {
+        // Talk with a number ("mere 3 bachay hain"), a plan ("kal petrol dalwana hai"), a check ("500 diye the na"): no new entry,
+        // and no list either; a question with an amount ("500 se zyada ke kharche") is still answered as one.
+        val noEntry = runCatching { LocalAdd.notAnEntry(prepared, entries) }.getOrNull()
+        if (noEntry != null && noEntry != LocalAdd.QUESTION) return if (noEntry.isEmpty()) talk(lower, now) else chat(noEntry)
+        if (writes && text.any(Char::isDigit) && noEntry == null) {
             val p = runCatching { Parser.parse(text, now) }.getOrNull()
             if (p != null && (p.entries.isNotEmpty() || p.unclear.isNotEmpty())) return Fixed(text, "entry", "")
         }
@@ -408,6 +412,7 @@ object NativeChatEngine {
         if (understood?.kind == Understand.Kind.DELETE_LAST) return Fixed("", "delete", "", filter = Query.Filter(last = 1))
         if (understood?.kind == Understand.Kind.SUMMARY)
             return Fixed("", "chat", Questions.answer("this month spent", entries, currency)?.text ?: "No saved transactions yet.")
+        if (noEntry == LocalAdd.QUESTION) return talk(lower, now)
         if (runCatching { Parser.payStatus(text) }.getOrNull() != null) return Fixed(text, "entry", "")
         val split = runCatching { Split.detect(text, contacts) }.getOrNull()
         val parsed = if (split == null) runCatching { Parser.parse(text, now) }.getOrNull() else null

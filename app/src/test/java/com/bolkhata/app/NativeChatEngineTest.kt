@@ -548,6 +548,26 @@ class NativeChatEngineTest {
 
 }
 
+    // ---- talk with a number is no new entry for the older rules either (no AI)
+
+    @Test fun talkWithANumberIsNeverANewEntry() {
+        for (q in listOf("mere 3 bachay hain", "meri salary 50000 hai", "hum 5 log hain ghar mein", "main 1995 mein paida hua", "1000 baar shukriya",
+                "aaj 40 degree garmi hai", "mera beta 10 saal ka hai", "petrol ka rate 280 hai", "jeb mein 2000 bache hain", "testing 123", "20 litre diesel",
+                "maine 500 diye", "200 ka note"))
+            assertEquals(q, "chat", read(q).kind)
+        // A real entry still is one.
+        assertEquals("entry", read("chai 50").kind)
+        assertEquals("entry", read("petrol 500 ka dalwaya").kind)
+    }
+
+    @Test fun aPlanACheckOrADoubtIsNoEntry() {
+        for (q in listOf("kal 500 ka petrol dalwana hai", "kal 300 ka doodh lunga", "i will pay 3500 bill tomorrow", "petrol 500 ka dalwaun ya 1000 ka",
+                "hamid ko 5000 dene hain"))
+            read(q).let { assertEquals(q, "chat", it.kind); assertTrue(q, it.reply.contains("once it is done")) }
+        for (q in listOf("hamid ko 500 diye the na", "hamid ko 500 diye ya nahi", "hamid ko 500 diye the shayad", "hamid ko 500 nai diye"))
+            assertEquals(q, "chat", read(q).kind)
+    }
+
 class NativeChatEngineDayQuestionTest {
     private val now = Calendar.getInstance().apply {
         set(2026, Calendar.OCTOBER, 30, 12, 0, 0)

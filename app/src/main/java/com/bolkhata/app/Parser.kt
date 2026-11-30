@@ -889,9 +889,10 @@ object Parser {
             if (ms != null && ms > now + 86_400_000L) ms = build(m.groupValues[1].toInt(), month, thisYear - 1)
             if (ms != null) return ms to cut(m.range)
         }
-        // 3 din pehle / 3 days ago
-        Regex("""(?<!\d)(\d{1,2})\s*(?:din|days?|دن)\s*(?:pehle|pehlay|pehly|pehli|pahle|pahly|phle|phly|pehley|ago|qabl|پہلے)""").find(lower)?.let { m ->
-            return (now - m.groupValues[1].toLong() * 86_400_000L) to cut(m.range)
+        // 3 din pehle / 3 days ago / 1 hafta pehle
+        Regex("""(?<!\d)(\d{1,2})\s*(din|days?|دن|hafta|hafte|haftay|weeks?|ہفتہ|ہفتے)\s*(?:pehle|pehlay|pehly|pehli|pahle|pahly|phle|phly|pehley|ago|qabl|پہلے)""").find(lower)?.let { m ->
+            val week = m.groupValues[2].startsWith("haft") || m.groupValues[2].startsWith("week") || m.groupValues[2].startsWith("ہفت")
+            return (now - m.groupValues[1].toLong() * (if (week) 7 else 1) * 86_400_000L) to cut(m.range)
         }
         // parson / kal / yesterday
         if (Regex("""(?<!\p{L})(?:parson|parso|parsu|parsun|parsoon|parsun|prso|prson|prsu|parsoun|پرسوں)(?!\p{L})""").containsMatchIn(lower)) return (now - 2 * 86_400_000L) to text
