@@ -16,7 +16,7 @@ object Spell {
     private val everyday = setOf(
         "baat", "baatein", "batein", "batata", "batati", "batate", "sunao", "wah", "waah", "kamaal", "kamal", "khairiyat", "khairiat",
         "khayal", "chaal", "kehna", "manana", "bura", "buri", "ghatiya", "pakka", "insaan", "very", "later", "full", "short", "met",
-        "thak", "thaka", "thaki", "neend", "paida", "paya", "parhta", "parhte", "parhti", "parhi", "parha", "likha", "likhi", "karun",
+        "thak", "thaka", "thaki", "bhar", "neend", "paida", "paya", "parhta", "parhte", "parhti", "parhi", "parha", "likha", "likhi", "karun",
         "raho", "piyo", "aayegi", "aati", "aate", "banate", "dila", "doon", "uthaya", "uthana", "chalana", "chalao", "lautao",
         "chahta", "chahti", "chahte", "khul", "kholi", "bol", "leni", "deni", "dalni", "daalni", "pad", "dosti", "dosto", "bete",
         "behnein", "tumhari", "naukri", "karachi", "abadi", "eid", "son", "shab", "mehngai", "barabar", "band", "mode", "theme",

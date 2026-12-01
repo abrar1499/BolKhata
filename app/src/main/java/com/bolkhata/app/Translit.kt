@@ -70,7 +70,10 @@ object Translit {
         // English words and goods written in Urdu letters, as the app knows them.
         "کمیشن" to "commission", "سیلری" to "salary", "سیلیری" to "salary", "فیس" to "fees", "ایڈوانس" to "advance", "بونس" to "bonus",
         "حساب" to "hisab", "اینٹ" to "eent", "اینٹیں" to "eent", "پکی" to "pakki", "کچی" to "kachi", "بنائی" to "banai", "ریٹ" to "rate",
-        "ڈال" to "daal", "ناشتہ" to "nashta", "لنچ" to "lunch", "ڈنر" to "dinner"
+        "ڈال" to "daal", "ناشتہ" to "nashta", "لنچ" to "lunch", "ڈنر" to "dinner", "بل" to "bill", "گیس" to "gas", "رکشہ" to "rickshaw", "رکشے" to "rickshaw",
+        // Verbs and words letter by letter read wrong ("جمع کرایا" is no rent, "ڈلوایا" no "dloaia").
+        "جمع" to "jama", "کرایا" to "karwaya", "کروایا" to "karwaya", "ڈلوایا" to "dalwaya", "ڈلوائی" to "dalwai", "ڈلوائے" to "dalwaye",
+        "کھایا" to "khaya", "کھائی" to "khai", "کھائے" to "khaye", "بھرا" to "bhara", "بھری" to "bhari", "بھرے" to "bhare", "اندراج" to "indraj", "ختم" to "khatam"
     )
 
     /** Hindi-script words the letters alone get wrong ("तीस" is 30, not "tis"; "डिनर" is dinner, not the dinar): the word the app knows. */

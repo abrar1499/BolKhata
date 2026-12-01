@@ -86,7 +86,7 @@ object Normalizer {
     private val keep = setOf(
         "ka", "ki", "ke", "ko", "se", "ne", "me", "mein", "main", "par", "pe", "aur", "or", "hai", "hain", "tha", "thi", "the",
         "wala", "wali", "wale", "ek", "do", "sab", "kuch", "bhi", "nahi", "nhi", "na", "haan", "han", "to", "toh", "is", "us",
-        "liye", "lye", "diye", "kiye", "kiya", "karwaya", "riyal", "riyals", "rupay", "rupees", "rs", "sar", "sr", "dirham", "aed", "pkr", "inr", "usd"
+        "liye", "lye", "diye", "kiye", "kiya", "karwaya", "khatam", "khtam", "khatm", "riyal", "riyals", "rupay", "rupees", "rs", "sar", "sr", "dirham", "aed", "pkr", "inr", "usd"
     )
 
     /** Known words a close misspelling can be corrected to (beyond the variants above). */

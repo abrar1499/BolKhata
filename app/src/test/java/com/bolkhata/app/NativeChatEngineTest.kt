@@ -30,6 +30,13 @@ class NativeChatEngineTest {
     private fun read(text: String, history: List<ChatMessage> = emptyList()) =
         NativeChatEngine.interpret(text, entries, now = now, history = history)
 
+    @Test fun aPlanDoneOrFinishedIsAnEntryAndAConditionIsNot() {
+        // "khatam" (run out) is no "khata" (account).
+        assertEquals("entry", read("kyunki petrol khatam tha 1000 ka dalwaya").kind)
+        assertEquals("entry", read("hamid ko dena tha 5000 de diye").kind)
+        assertEquals("chat", read("agar hamid 2000 de to likh lena").kind)
+    }
+
     @Test fun aCategoryWithAnAmountIsANewEntryNotALookup() {
         assertEquals("entry", read("petrol 60").kind)
         assertEquals("entry", read("food 200").kind)

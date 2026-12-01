@@ -229,6 +229,40 @@ class LocalEditTest {
     @Test fun deleteJustSavedUndo() = deletesJust("undo")
 
     @Test fun deleteJustSavedVoice() = deletesJust("acha ye wali entry delete kar dein please")
+    @Test fun deleteJustSavedCancel() = deletesJust("cancel")
+    @Test fun deleteJustSavedCancelKarDo() = deletesJust("cancel kar do")
+    @Test fun deleteJustSavedWrittenByMistake() = deletesJust("ghalti se likha")
+
+    /** "cancel" with nothing just saved, or about something else, deletes nothing. */
+    @Test fun cancelAloneDeletesNothingElse() = Books().run {
+        assertNull(say("cancel"))
+        say("order cancel ho gaya")
+        saved("chai 15", spent("j1", "Tea", 15.0, Cat.KHANA))
+        say("meeting cancel ho gayi")
+        assertTrue(trashed.isEmpty())
+    }
+
+    @Test fun deleteTheLastSaidAsAWishOrInUrdu() = listOf("mujhe last entry delete karni hai", "آخری اندراج ختم کرو").forEach { text ->
+        Books().run {
+            entries = listOf(Entry("n9", Type.KHARCHA, 45.0, Cat.KHANA, "Lunch", "", "", now - 2 * minute, now - 2 * minute)) + entries
+            say(text)
+            assertEquals(text, setOf("n9"), trashed)
+        }
+    }
+
+    /** "entry kar do chai 40" asks for a new entry; "500 nahi 5000 diye" with no such 500 is one too: both left to the new-entry reader. */
+    @Test fun aNewEntryAskedForIsNoChange() {
+        leaves("entry kar do chai 40")
+        leaves("entry karo petrol 3000")
+        listOf("hamid ko 500 nahi 5000 diye", "petrol 500 nahi 600 ka dalwaya").forEach { text ->
+            Books().run { val start = entries; assertNull(text, say(text)); assertEquals(text, start, entries) }
+        }
+    }
+
+    @Test fun whatItShouldBeIsAChange() = Books().run {
+        say("hamid ki 50000 wali entry 5000 honi chahiye")
+        assertEquals(5_000.0, byId("a1")!!.amount, 0.01)
+    }
 
     @Test fun deleteLastHour() = Books().run {
         entries = listOf(Entry("n1", Type.KHARCHA, 25.0, Cat.KHANA, "Tea", "", "", now - 40 * minute, now - 40 * minute)) + entries

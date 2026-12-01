@@ -128,6 +128,8 @@ object LocalEdit : LocalAgent.Reader {
     private fun no(m: Msg) = m.w.any { it in noWords || it in stopWords } && m.w.all { it in noWords || it in stopWords || it in politeWords || it in doWords || it in yesWords }
 
     private val stopWords = setOf("mat", "rehne", "rehnay", "cancel", "ruko", "ruk", "stop", "chhodo", "chodo", "leave", "wait")
+    /** "ghalti se likha": written by mistake. */
+    private val wroteWords = setOf("likha", "likhi", "likhe", "likh", "likhdiya", "likhdi", "save", "saved", "add", "added", "darj", "entry", "entri")
     /** "galti se delete ho gaya": a delete that was not meant. */
     private val slipWords = setOf("galti", "ghalti", "galati", "ghalati", "mistake", "mistakenly", "accidentally", "accident")
 
@@ -548,7 +550,10 @@ object LocalEdit : LocalAgent.Reader {
     private fun delete(m: Msg, sure: Boolean = false, narrowing: Msg? = null): LocalAgent.Reply? {
         val w = m.w
         val undo = w.size <= 3 && w.any { Normalizer.root(it) == "undo" } && m.just.isNotEmpty()
-        if (!(deleteSaid(m) || undo)) return null
+        // "cancel" alone, "ghalti se likha" right after a save: what was just saved.
+        val slip = m.just.isNotEmpty() && w.none { it[0].isDigit() } && ((w.size <= 4 && "cancel" in w && w.all { it == "cancel" || it in doWords || it in politeWords || it in setOf("do", "dein", "den", "dain") }) ||
+            (w.size <= 6 && m.has(slipWords) && m.has(wroteWords)))
+        if (!(deleteSaid(m) || undo || slip)) return null
         val d = describe(m)
         // "entry kaise delete karte hain", "delete wala button kahan hai": how, not which.
         if (m.asking) return if (d.persons.isEmpty() && d.amount == null && d.from == null)
@@ -562,7 +567,7 @@ object LocalEdit : LocalAgent.Reader {
         val wantAll = sure || m.has(allWords) || m.has(manyEntries)
         // "dono" means two: with no two in view it is asked, never the whole book.
         val two = twoSaid(m)
-        val picked: List<Entry> = pickFor(m, wantAll) ?: return LocalAgent.Reply(if (two) "Which two entries should I delete?" else "Which entry should I delete?")
+        val picked: List<Entry> = (if (slip) m.just else pickFor(m, wantAll)) ?: return LocalAgent.Reply(if (two) "Which two entries should I delete?" else "Which entry should I delete?")
         if (picked.isEmpty()) return notFound(narrowing?.let { again(m, m.s.raw) } ?: m)
         if (two && picked.size != 2 && !sure) return if (picked.size > 2) askWhich(m, picked) else LocalAgent.Reply("Which two entries should I delete?")
         if (picked.size > 1 && !wantAll && !picked.all { it.id in m.s.justSaved }) return askWhich(m, picked)
@@ -914,8 +919,11 @@ object LocalEdit : LocalAgent.Reader {
         val numbers = numbersSaid(m)
         val (old, new) = oldAndNew(m, numbers)
         if (new == null) return movePerson(m)
-        if (!(m.has(doWords) || m.has(jagahWords) || m.has(noWords))) return null
-        if (old == null && !(m.has(entryWords) || w.any { it in setOf("wali", "wala", "wale", "vali", "wli") })) return null
+        if (!(m.has(doWords) || m.has(jagahWords) || m.has(noWords) || m.has(shouldWords))) return null
+        val wali = w.any { it in setOf("wali", "wala", "wale", "vali", "wli") }
+        if (old == null && !(m.has(entryWords) || wali)) return null
+        // "entry kar do chai 40", "entry karo bijli 3000": a new entry asked for, not a change.
+        if (old == null && w.firstOrNull() in entryWords && w.getOrNull(1) in doWords && !wali && lastSaid(m) == null && !m.has(noWords) && !m.has(jagahWords)) return null
         val d = describe(m)
         val withOld = d.copy(amount = old)
         // "aakhri entry 50 ki kar do", "pichli entry ki amount 70 karo": the newest.
@@ -923,6 +931,8 @@ object LocalEdit : LocalAgent.Reader {
         if (!withOld.any && last == null) return null
         m.people.firstOrNull { it.choices.isNotEmpty() }?.let { return which(it) }
         val list = if (last != null) (if (withOld.any) narrow(m, withOld, m.all) else m.all).sortedByDescending { it.createdAt }.take(last) else located(m, withOld)
+        // "hamid ko 500 nahi 5000 diye" with no such 500: the amount put right as it was said, a new entry.
+        if (list.isEmpty() && old != null && last == null && m.just.isEmpty() && inlineFix(m)) return null
         if (list.isEmpty()) return notFound(m)
         if (list.size > 1) return LocalAgent.Reply("Which one: " + listed(list.take(4).map { option(it, m.s.now) }) + "?")
         val e = list[0]
@@ -930,6 +940,13 @@ object LocalEdit : LocalAgent.Reader {
         if (r.has("error")) return LocalAgent.Reply("That could not be changed: " + r.optString("error") + ".")
         val now = r.optJSONArray("entries")?.optJSONObject(0)
         return LocalAgent.Reply("Changed " + e.person.ifBlank { e.item } + " from " + amountText(e.amount) + " to " + amountText(now?.optDouble("amount", new) ?: new) + ".")
+    }
+
+    /** "500 nahi 5000 diye": a number put right as it is said, then the verb of money that moved. */
+    private fun inlineFix(m: Msg): Boolean {
+        val w = m.w
+        return w.indices.any { i -> m.num(i) != null && w.getOrNull(i + 1) in noWords && m.num(i + 2) != null } && !m.has(entryWords) && !m.has(pronouns) &&
+            (m.has(giveWords) || m.has(takeWords) || w.any { it in setOf("dalwaya", "dalwaye", "kharida", "kharidi", "khaya", "piya", "bhara", "lagaye", "lage") })
     }
 
     /** "kal wali hamid ki entry zubair ke khate mein daal do": an older entry put under another person. */
@@ -1230,19 +1247,23 @@ object LocalEdit : LocalAgent.Reader {
         "likho", "likh", "likhdo", "rakho", "rakh", "rakhdo", "set", "make", "change", "badal", "badlo", "badaldo", "update", "edit", "fix", "correct")
     private val yesWords = setOf("haan", "han", "haa", "ha", "hn", "haanji", "ji", "jee", "jii", "g", "gi", "jj", "yes", "yeah", "yep", "yup", "ok", "okay", "okk", "theek", "thik",
         "sahi", "bilkul", "zaroor", "zarur", "done", "confirm", "sure", "go", "ahead", "do", "dein", "den", "de")
-    private val politeWords = setOf("please", "plz", "pls", "bhai", "yaar", "yar", "jaldi", "abhi", "them", "all", "everything", "sab", "hi", "hai", "hain")
+    private val politeWords = setOf("please", "plz", "pls", "bhai", "yaar", "yar", "jaldi", "abhi", "them", "all", "everything", "sab", "hi", "hai", "hain",
+        "mujhe", "mjhe", "hamein", "humein", "karni", "karna", "karne", "honi", "hona", "hone")
+    /** "5000 honi chahiye": what it should be. */
+    private val shouldWords = setOf("chahiye", "chahye", "chaiye", "chahie", "chaahiye")
     private val bothWords = setOf("dono", "donon", "donoo", "both")
     private val allWords = setOf("sab", "sari", "saari", "sare", "saare", "sara", "saara", "tamam", "tmam", "all", "every", "everything", "poori", "puri", "sabhi", "saray", "sarey", "dono", "both")
-    private val entryWords = setOf("entry", "entries", "entri", "entrie", "entery", "antry", "intry", "entr", "entriyan", "entrian", "entris", "antrian", "antriyan", "intriyan", "record", "records", "transaction", "transactions")
+    private val entryWords = setOf("entry", "entries", "entri", "entrie", "entery", "antry", "intry", "entr", "entriyan", "entrian", "entris", "antrian", "antriyan", "intriyan", "record", "records", "transaction", "transactions",
+        "indraj", "andraj")
     private val manyEntries = setOf("entries", "entriyan", "entrian", "antrian", "antriyan", "intriyan", "entris", "records", "transactions")
     private val restoreWords = setOf("restore", "restor", "ristor", "ristore", "recover", "undelete")
     /** Delete words that also settle, deduct or talk ("hisab clear", "advance kaat lo", "sab clear hai"): see [deleteSaid]. */
-    private val softDelete = setOf("clear", "saaf", "khatam", "kaat", "kato", "kaato", "katdo", "kaatdo", "nikal", "nikalo", "nikaldo", "cancel")
+    private val softDelete = setOf("clear", "saaf", "khatam", "khtam", "khatm", "kaat", "kato", "kaato", "katdo", "kaatdo", "nikal", "nikalo", "nikaldo", "cancel")
     private val settleWords = setOf("clear", "cleared", "saaf", "barabar", "brabar", "chukta", "chuka", "chukaya", "chukay", "settle", "settled", "khatam", "nipta", "nipat")
     /** Words after a delete word that tell it was done, not asked: "delete ho gaya", "clear hai". */
     private val doneWords = setOf("ho", "hua", "hui", "hue", "hogaya", "hogya", "hogayi", "gaya", "gayi", "gaye", "hai", "hain", "tha", "thi")
     private val deleteWords = setOf("delete", "deleted", "hata", "hta", "htao", "hatado", "htado", "hatana", "hatao", "mita", "mitado", "mitana", "mitao", "remove", "remov",
-        "erase", "cancel", "khatam", "trash", "udao", "uda", "urao", "ura", "kaat", "kato", "kaato", "katdo", "kaatdo", "saaf", "clear", "del", "dlt", "nikal", "nikalo", "nikaldo")
+        "erase", "cancel", "khatam", "khtam", "khatm", "trash", "udao", "uda", "urao", "ura", "kaat", "kato", "kaato", "katdo", "kaatdo", "saaf", "clear", "del", "dlt", "nikal", "nikalo", "nikaldo")
     private val backWords = setOf("wapas", "wapis", "vapas", "vapis", "waps", "wps", "wapass", "wapes", "back")
     private val bringWords = setOf("la", "lao", "laao", "laa", "le", "lay", "laye", "layen", "lana", "lado", "laado", "lena", "aao", "ao", "lau")
     private val askWords = setOf("kitna", "kitne", "kitni", "kya", "kia", "kaun", "kon", "konsa", "konsi", "kis", "kab", "kahan", "kaise", "kesay", "how", "what", "who",

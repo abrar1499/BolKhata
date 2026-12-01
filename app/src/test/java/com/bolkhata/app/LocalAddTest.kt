@@ -546,6 +546,95 @@ class LocalAddTest {
         assertEquals(listOf(Type.KHARCHA), added.map { it.type })
     }
 
+    @Test fun aCountWithAUnitAndOnePriceIsOneEntry() {
+        saves("cement 10 bori 14000") { has(Type.KHARCHA, amount = 14_000.0, qty = 10.0, item = "cement") }
+        saves("khaad 3 bori 10500") { has(Type.KHARCHA, amount = 10_500.0, qty = 3.0, item = "khaad") }
+        saves("1 truck mitti 12000") { has(Type.KHARCHA, amount = 12_000.0, qty = 1.0, item = "mitti") }
+        saves("bajri 2 trali 16000") { has(Type.KHARCHA, amount = 16_000.0, qty = 2.0, item = "bajri") }
+        saves("gandum 20 man 80000") { has(Type.KHARCHA, amount = 80_000.0, qty = 20.0, item = "gandum") }
+        saves("pepsi 2 botal 300") { has(Type.KHARCHA, amount = 300.0, qty = 2.0, item = "pepsi") }
+        saves("tiles 50 dabba 75000") { has(Type.KHARCHA, amount = 75_000.0, qty = 50.0, item = "tiles") }
+        // Alone, a bottle is the thing bought.
+        saves("botal 100") { has(Type.KHARCHA, amount = 100.0, item = "botal") }
+    }
+
+    @Test fun aPriceForOneIsTimesTheCount() {
+        saves("5 kilo chawal 300 rupay kilo") { has(Type.KHARCHA, amount = 1_500.0, qty = 5.0, item = "chawal") }
+        saves("10 bori cement 1400 wali") { has(Type.KHARCHA, amount = 14_000.0, qty = 10.0, item = "cement") }
+        saves("mitti ki 4 trali 6000 per trali") { has(Type.KHARCHA, amount = 24_000.0, qty = 4.0, item = "mitti") }
+        // A new work in thousands by someone paid per 1000 for his other work: per 1000 too.
+        saves("zubair ne 5000 nikasi ki 250 ke rate se") { has(Type.PURCHASE, "Zubair Latif", 1_250.0, qty = 5_000.0) }
+        saves("3 chai 150") { has(Type.KHARCHA, amount = 150.0, qty = 3.0, item = "chai") }
+        saves("5 chai 10 nashta", 2) { has(Type.KHARCHA, amount = 5.0, item = "chai") && has(Type.KHARCHA, amount = 10.0, item = "nashta") }
+        saves("hamid ne 5 din kaam kiya 1500 dihari") { has(Type.PURCHASE, "Hamid Akram", 7_500.0) }
+    }
+
+    @Test fun anOkBeforeTheEntryIsNoStatement() {
+        saves("theek hai doodh 180") { has(Type.KHARCHA, amount = 180.0, cat = Cat.KHANA, item = "doodh") }
+        saves("acha hai 300 ki chai") { has(Type.KHARCHA, amount = 300.0, item = "chai") }
+        saves("theek hai petrol 500") { has(Type.KHARCHA, amount = 500.0, cat = Cat.TRANSPORT) }
+    }
+
+    @Test fun aPlanDoneInTheSameMessageIsSaved() {
+        saves("bill bharna tha 3000 bhar diya") { has(Type.KHARCHA, amount = 3_000.0, cat = Cat.BIJLI) }
+        saves("petrol dalwana tha 1000 ka dalwa liya") { added[0].item == "Petrol" && has(Type.KHARCHA, amount = 1_000.0, cat = Cat.TRANSPORT) }
+        assertNull(LocalAdd.notAnEntry("hamid ko dena tha 5000 de diye", emptyList()))
+        assertEquals("Okay. Tell me once it is done, and I'll save it.", LocalAdd.notAnEntry("kal petrol dalwana hai 1000 ka", emptyList()))
+        // "agar … to": a condition, never an entry.
+        assertEquals("Okay. Tell me once it is done, and I'll save it.", LocalAdd.notAnEntry("agar hamid 2000 de to likh lena", emptyList()))
+    }
+
+    @Test fun spendingSpeltShortIsSpending() {
+        saves("aj ka khrcha 800 hua") { has(Type.KHARCHA, amount = 800.0) }
+        saves("aj 800 khrcha hua") { has(Type.KHARCHA, amount = 800.0) }
+        saves("din bhar ka kharcha 1200") { has(Type.KHARCHA, amount = 1_200.0, cat = Cat.OTHER) }
+        saves("paint 5000") { has(Type.KHARCHA, amount = 5_000.0, item = "paint") }
+    }
+
+    @Test fun urduScriptVerbsAreNoPartOfTheThing() {
+        saves("آج پٹرول 1000 کا ڈلوایا") { added[0].item == "Petrol" && has(Type.KHARCHA, amount = 1_000.0, cat = Cat.TRANSPORT) }
+        saves("بجلی کا بل 4000 بھرا") { has(Type.KHARCHA, amount = 4_000.0, cat = Cat.BIJLI) && "bl" !in added[0].item.lowercase().split(' ') }
+        saves("گیس کا بل 1200 جمع کرایا") { has(Type.KHARCHA, amount = 1_200.0, cat = Cat.BIJLI) }
+        saves("رکشہ 200") { has(Type.KHARCHA, amount = 200.0, cat = Cat.TRANSPORT, item = "rickshaw") }
+    }
+
+    @Test fun moneyForAWorkersOwnWorkIsPaidToHim() {
+        saves("zubair ko bharai ke 2000 diye") { has(Type.DIYA, "Zubair Latif", 2_000.0) }
+        saves("zubair ko 2000 ki bharai ka diya") { has(Type.DIYA, "Zubair Latif", 2_000.0) }
+    }
+
+    @Test fun aWagePaidIsSpentAndMoneyThatCameIsIncome() {
+        saves("chowkidar ko 15000 tankhwah di") { has(Type.KHARCHA, amount = 15_000.0) }
+        saves("munshi ki tankhwa 25000 di") { has(Type.KHARCHA, amount = 25_000.0) }
+        saves("mazdoor ko dihari 1500 di") { has(Type.KHARCHA, amount = 1_500.0) }
+        saves("maid ki tankhwa 8000") { has(Type.KHARCHA, amount = 8_000.0) }
+        saves("salary mili 40000") { has(Type.AAMDANI, amount = 40_000.0) }
+        saves("tuition se 8000 aaye") { has(Type.AAMDANI, amount = 8_000.0) }
+        saves("mazdoori ke 1500 mile") { has(Type.AAMDANI, amount = 1_500.0) }
+        saves("abbu ne 10000 bheje") { has(Type.AAMDANI, amount = 10_000.0) }
+        saves("ammi ko 5000 diye") { has(Type.KHARCHA, amount = 5_000.0, cat = Cat.GHAR) }
+        saves("bijli ka bill 3000 aaya") { has(Type.KHARCHA, amount = 3_000.0, cat = Cat.BIJLI) }
+    }
+
+    @Test fun whoAndWhichAmountInLoans() {
+        saves("sajid ka qarz 5000 utaara") { has(Type.WAPIS_DIYA, "Sajid", 5_000.0) }
+        // "10000 me se 5000": only the 5000 moved.
+        saves("zubair ko 10000 me se 5000 diye") { has(Type.DIYA, "Zubair Latif", 5_000.0) }
+        // "500 nahi 5000": the amount put right as it was said.
+        saves("hamid ko 500 nahi 5000 diye") { has(Type.DIYA, "Hamid Akram", 5_000.0) }
+        // A day's name before a saved last name is someone new, not the saved Salim Khan.
+        saves("juma khan ko 500 diye") { has(Type.DIYA, "Juma Khan", 500.0) }
+        saves("aaj market gaya tha wahan se maine 1500 ka saman liya aur 200 ka rickshaw", 2) {
+            has(Type.KHARCHA, amount = 1_500.0, item = "saman") && has(Type.KHARCHA, amount = 200.0) && added.all { it.person.isBlank() }
+        }
+    }
+
+    @Test fun haftePlusKoIsSaturday() =
+        saves("hafte ko 2000 ka kapra liya") { has(Type.KHARCHA, amount = 2_000.0, item = "kapra") && dayOf(added[0].date) == latest(java.util.Calendar.SATURDAY) }
+
+    @Test fun aTotalAtTheEndIsNoMoreEntry() =
+        saves("petrol 500 chai 50 aur rickshaw 100 total 650", 3) { has(Type.KHARCHA, amount = 100.0, item = "rickshaw") && added.none { it.amount == 650.0 } }
+
     @Test fun praiseIsNoNewAccount() = Books().run {
         val before = setup.people
         assertEquals("Good to hear!", LocalAgent.run("nargis bahut achi customer hai", host, now)?.text)

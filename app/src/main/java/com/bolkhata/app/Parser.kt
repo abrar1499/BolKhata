@@ -969,6 +969,11 @@ object Parser {
             val back = ((today.get(Calendar.DAY_OF_WEEK) - dayOfWeek.getValue(day) + 7) % 7).let { if (it == 0 && last.isNotEmpty() && last != "on") 7 else it }
             return (now - back * 86_400_000L) to cut(m.range)
         }
+        // "hafte ko 2000 ka kapra liya": Saturday, said first ("is hafte", "pichle hafte" are weeks).
+        if (weekdays) Regex("""^\s*(?:hafte|hafta|haftay)\s+(?:ko|ku)(?!\p{L})""").find(lower)?.let { m ->
+            val back = (today.get(Calendar.DAY_OF_WEEK) - Calendar.SATURDAY + 7) % 7
+            return (now - back * 86_400_000L) to cut(m.range)
+        }
         // parson / kal / yesterday
         if (Regex("""(?<!\p{L})(?:parson|parso|parsu|parsun|parsoon|parsun|prso|prson|prsu|parsoun|پرسوں)(?!\p{L})""").containsMatchIn(lower)) return (now - 2 * 86_400_000L) to text
         if (Regex("""(?<!\p{L})(?:kal|kl|cal|kall|yesterday|کل)(?!\p{L})""").containsMatchIn(lower) && !lower.contains("aaj")) {
