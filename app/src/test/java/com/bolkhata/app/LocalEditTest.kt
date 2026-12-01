@@ -337,6 +337,12 @@ class LocalEditTest {
         assertTrue(setup.books.any { it.name == "Diesel" && it.side == Side.EXP && !it.people })
     }
 
+    /** The name is said before the account word; "alehda" (separate) and what to do after it are no part of it. */
+    @Test fun newAccountNameLeavesTheRestOut() = Books().run {
+        assertEquals("Made the Groceries expense account.", say("groceries ka ek alehda expense khata bana k os me dal do")?.text)
+        assertTrue(setup.books.any { it.name == "Groceries" && it.side == Side.EXP })
+    }
+
     @Test fun newIncomeAccountEnglish() = Books().run {
         say("make a new income account rent")
         assertTrue(setup.books.any { it.name == "Rent" && it.side == Side.INC })

@@ -1,6 +1,7 @@
 package com.bolkhata.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,6 +66,29 @@ class LocalAddTest {
         saves("salim javed ko 300 diya") { has(Type.DIYA, "Salim Javed", 300.0) }
         saves("mohsin javed ko 300 diya") { has(Type.DIYA, "Mohsin Javed", 300.0) }
         saves("javed ko 300 diya") { has(Type.DIYA, "Mohsin Javed", 300.0) }
+    }
+
+    @Test fun aSavedFirstNameSpeltAnotherWayIsTheSavedPerson() {
+        // "saleem" is Salim in sound: the saved Salim Khan, not a new "Saleem Khan"; the last name keeps the two Salims apart.
+        saves("saleem khan ko 300 diye") { has(Type.DIYA, "Salim Khan", 300.0) }
+        saves("saleem raza ko 300 diye") { has(Type.DIYA, "Salim Raza", 300.0) }
+    }
+
+    @Test fun aVerbOfGivingBackIsPaidBackEvenWithNothingOwed() {
+        saves("aslam ko 3000 lautaye") { has(Type.WAPIS_DIYA, "Aslam", 3_000.0) }
+        saves("bilal ko 2000 wapis kiye") { has(Type.WAPIS_DIYA, "Bilal", 2_000.0) }
+        // "wapis" with no verb of giving back says nothing more than giving.
+        saves("bilal ko 2000 wapis") { has(Type.DIYA, "Bilal", 2_000.0) }
+    }
+
+    @Test fun somethingCameWithNoAmountIsTalk() {
+        Books().run {
+            assertFalse(say("zubair ka phone aya tha")?.text.orEmpty().startsWith("How much"))
+            assertTrue(added.isEmpty())
+        }
+        // Money said in a word or a number still is money.
+        Books().run { assertTrue(say("zubair ke paise aaye")?.text.orEmpty().startsWith("How much")) }
+        saves("zubair se 500 aaye") { added.single().person == "Zubair Latif" && added.single().amount == 500.0 }
     }
 
     @Test fun hisabMeinAfterGivingIsTheirAccount() {
@@ -357,15 +381,14 @@ class LocalAddTest {
         assertTrue(added.isEmpty())
     }
 
-    @Test fun theSameEntryAgainIsAskedFirst() = Books().run {
+    @Test fun theSameMessageAgainIsSavedAgain() = Books().run {
+        // The very same message sent again happened again: one more, no question.
         say("hamid ko 500 diye")
-        assertEquals("That was just saved. Save it again?", say("hamid ko 500 diye")?.text)
-        assertEquals(1, added.size)
-        say("haan")
-        assertEquals(2, added.size)
-        // Said on purpose: saved at once.
-        say("hamid ko 500 aur diye")
-        assertEquals(3, added.size)
+        say("hamid ko 500 diye")
+        assertEquals(2, added.count { it.type == Type.DIYA && it.person == "Hamid Akram" && it.amount == 500.0 })
+        say("nargis ne 10000 diye")
+        say("nargis ne 10000 diye")
+        assertEquals(2, added.count { it.type == Type.WAPIS_MILA && it.person == "Nargis Salim Rashid" && it.amount == 10_000.0 })
     }
 
     @Test fun aSlipOrADoubtIsAskedFirst() {

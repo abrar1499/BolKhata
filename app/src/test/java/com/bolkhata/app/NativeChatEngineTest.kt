@@ -604,6 +604,9 @@ class NativeChatEngineTest {
         assertEquals("tees rupaye lunch", Translit.toRoman("तीस रुपये लंच"))
         assertEquals("hamid ko 2000 advance diya", Translit.toRoman("हामिद को 2000 एडवांस दिया"))
         assertEquals("juma ko 500 ka petrol", Translit.toRoman("جمعہ کو 500 کا پیٹرول"))
+        // Question words, not names: letter by letter "کہاں" reads "khan".
+        assertTrue(Translit.toRoman("حامد کہاں ہے").endsWith(" kahan hai"))
+        assertEquals("kaun kab kyun", Translit.toRoman("کون کب کیوں"))
         assertTrue(Translit.toRoman("نرگس کو 2000 پکی اینٹ دی 12000 کے حساب سے").endsWith("pakki eent di 12000 ke hisab se"))
     }
 

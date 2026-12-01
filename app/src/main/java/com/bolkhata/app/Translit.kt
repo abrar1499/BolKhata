@@ -60,6 +60,10 @@ object Translit {
         "ٹھیک" to "theek", "صحیح" to "sahi", "لیکن" to "lekin", "اردو" to "urdu", "انگلش" to "english", "رومن" to "roman",
         "وائس" to "voice", "سب" to "sab", "ساری" to "sari", "سارے" to "sare", "پرسوں" to "parson", "مہینے" to "mahine",
         "مہینہ" to "mahina", "سال" to "saal", "لیا" to "liya", "لیے" to "liye", "واپس" to "wapas",
+        // Question words: letter by letter "کہاں" would read "khan", a name.
+        "کہاں" to "kahan", "کہیں" to "kahin", "کدھر" to "kidhar", "یہاں" to "yahan", "وہاں" to "wahan", "کب" to "kab",
+        "کون" to "kaun", "کونسا" to "konsa", "کونسی" to "konsi", "کس" to "kis", "کسے" to "kise", "کیوں" to "kyun",
+        "کیسے" to "kaise", "کیسا" to "kaisa", "کیسی" to "kaisi",
         // Days of the week and day words: "جمعہ کو" is Friday, not a person.
         "جمعہ" to "juma", "جمعے" to "jumay", "جمعرات" to "jumeraat", "اتوار" to "itwar", "پیر" to "peer", "منگل" to "mangal",
         "بدھ" to "budh", "ہفتہ" to "hafta", "ہفتے" to "hafte", "دن" to "din", "پہلے" to "pehle", "گزشتہ" to "guzishta",

@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assume
 import org.junit.Test
 import java.io.File
+import java.util.Calendar
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -13,7 +14,8 @@ import java.util.concurrent.TimeUnit
  * the normal build skips it. AI_EVAL_MODEL and AI_EVAL_EFFORT pick the model and how hard it thinks.
  */
 class AiEvalTest {
-    private val now = System.currentTimeMillis()
+    /** The day the corpus was written, Monday 30 Nov 2026 at noon: "pichle juma", "2 tareekh" and "last month" are the same days on every run. */
+    private val now = Calendar.getInstance().apply { set(2026, Calendar.NOVEMBER, 30, 12, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
     private val day = 86_400_000L
 
     /** A small business's books, the same at the start of every case: staff with work, a customer, loans, expenses, income. */
@@ -335,11 +337,11 @@ class AiEvalTest {
             }
             val recent = history.takeLast(6).joinToString("\n") { (if (it.first) "Person: " else "App: ") + it.second.take(200) }
             val lastShown = history.lastOrNull { !it.first }?.second.orEmpty()
-            fun ask() = AiAgent.run(turn.said, recent, world.host, roman = roman, previous = picked, justSaved = justSaved, spoken = turn.spoken, lastShown = lastShown, known = known,
+            fun ask() = AiAgent.run(turn.said, recent, world.host, now, roman = roman, previous = picked, justSaved = justSaved, spoken = turn.spoken, lastShown = lastShown, known = known,
                 onTool = { name, input, result -> trace += "$name $input -> " + result.take(260) })
             // An overloaded or rate-limited moment is tried once more.
             val began = System.nanoTime()
-            fun mine() = LocalAgent.run(turn.said, world.host, roman = roman, previous = picked, justSaved = justSaved, lastShown = lastShown, recent = recent,
+            fun mine() = LocalAgent.run(turn.said, world.host, now, roman = roman, previous = picked, justSaved = justSaved, lastShown = lastShown, recent = recent,
                 onTool = { name, input, result -> trace += "$name $input -> " + result.take(260) })
             fun ai() = ask()?.also { seconds += (System.nanoTime() - began) / 1e9 } ?: run { Thread.sleep(4000); ask() }
             // As the chat routes it (see MainActivity): Roman Urdu, Urdu, Hindi and short greetings go to the app's own assistant first.
@@ -358,7 +360,7 @@ class AiEvalTest {
             val rateAsked = a?.text.orEmpty()
             if (local && !c.route && Regex("""What rate for .+ \(last .+\)\?""").matches(rateAsked)) {
                 val then = recent + (if (recent.isBlank()) "" else "\n") + "Person: " + turn.said.take(200) + "\nApp: " + rateAsked
-                a = LocalAgent.run("ok", world.host, roman = "ok", previous = picked, justSaved = justSaved, lastShown = rateAsked, recent = then,
+                a = LocalAgent.run("ok", world.host, now, roman = "ok", previous = picked, justSaved = justSaved, lastShown = rateAsked, recent = then,
                     onTool = { name, input, result -> trace += "$name $input -> " + result.take(260) })
             }
             // A corpus case may be one the app's own assistant leaves to the AI: with no AI that is no error (see [corpusChecks]).
@@ -505,7 +507,7 @@ class AiEvalTest {
             // Not understood at all: with no AI the older engine (NativeChatEngine) answers it, and must not save, change or list talk.
             val older = if (last != null) emptyList() else {
                 val roman = runCatching { Translit.toRoman(said.last()) }.getOrDefault(said.last())
-                val kind = runCatching { NativeChatEngine.interpret(roman, world.entries, world.host.names(), currency = "PKR").kind }.getOrDefault("")
+                val kind = runCatching { NativeChatEngine.interpret(roman, world.entries, world.host.names(), currency = "PKR", now = now).kind }.getOrDefault("")
                 val quiet = saved == 0 && trashed.isEmpty() && changes.isEmpty()
                 listOfNotNull(if (quiet) "with no AI the older engine does not $kind" to (kind !in olderWrites) else null,
                     if (card == "no") "with no AI the older engine shows no $kind card" to (kind !in olderLists) else null)

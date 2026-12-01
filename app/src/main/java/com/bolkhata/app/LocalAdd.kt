@@ -17,7 +17,7 @@ object LocalAdd : LocalAgent.Reader {
     override fun read(s: LocalAgent.Said): LocalAgent.Reply? {
         // The rate card's answer ("900 per 1000", or "ok" for the rate it showed): the message it asked about, read again with that rate.
         val rated = rateAnswer(s)
-        // "haan" to the app's own check before a save ("Save it again?"): the message it asked about, saved as said.
+        // "haan" to the app's own check before a save ("Save it anyway?"): the message it asked about, saved as said.
         val sure = if (rated == null) confirmed(s) else null
         val back = rated?.first ?: sure ?: followUp(s)
         val raw = back ?: s.raw
@@ -170,6 +170,9 @@ object LocalAdd : LocalAgent.Reader {
         if (people.size == 1 && w.none { num(it) != null } && w.any { it in fullWords }) settle(people[0], way, f, w, c)?.let { return it }
         val content = w.indices.filter { it !in used && it !in goods.span && isContent(w[it]) }.map { w[it] }
         val money = nums.money.filter { it.first != goods.qtyAt }
+        // "zubair ka phone aya tha": something came, with no amount and no money word: talk, not money ("zubair ke paise aaye" is).
+        if (people.isNotEmpty() && w.none { num(it) != null || it in moneyNouns || it in currencyWords } && w.any { it in cameWords } &&
+            !f.give && !f.ret && w.none { it in getWords && it !in cameWords }) return Got.Empty
         // "ashraf ko cheeni di": a person and money or a thing given or taken, but no amount: the amount is asked.
         if (people.size == 1 && w.none { num(it) != null } && (f.give || f.get || f.ret || w.lastOrNull() == "d") &&
             content.all { x -> x in moneyNouns || x in extra || Parser.guessCategory(x) != null || Parser.nearThing(x) != null })
@@ -410,7 +413,8 @@ object LocalAdd : LocalAgent.Reader {
         val last = w.getOrNull(i + 1) ?: return null
         if (!(Understand.isCommonName(first) || c.names.any { (_, parts) -> first in parts }) || isThing(first, c) || last.length < 3 || last in stop || num(last) != null) return null
         if (c.names.none { (_, parts) -> parts.size > 1 && last in parts && parts.first() != last }) return null
-        if (c.names.any { (_, parts) -> first in parts && last in parts }) return null
+        // "saleem khan" is the saved Salim Khan: the first name in spelling or sound, not letter for letter.
+        if (c.names.any { (_, parts) -> last in parts && parts.any { Understand.closeName(first, it) } }) return null
         val name = listOf(first, last).joinToString(" ") { it.replaceFirstChar { ch -> ch.uppercase() } }
         c.fresh[first] = name
         c.fresh[last] = name
@@ -536,6 +540,8 @@ object LocalAdd : LocalAgent.Reader {
         val give = w.any { it in giveWords }
         val get = w.any { it in getWords }
         val ret = w.any { it in returnWords }
+        /** A verb of giving back ("lautaye", "chukaye", "wapis kiye"), not "wapis" alone. */
+        val gaveBack = w.indices.any { i -> w[i] in returnWords && (w[i] !in backAlone || w.getOrNull(i + 1) in didWords) }
         val loan = w.any { it in loanWords }
         val sell = w.any { it in sellWords }
         val make = w.any { it in makeWords }
@@ -560,7 +566,7 @@ object LocalAdd : LocalAgent.Reader {
             else -> null
         }
         if (f.ret) return when (way) {
-            'T' -> if (balance < -0.5 || f.give) "paid_back" else "lent"
+            'T' -> if (balance < -0.5 || f.give || f.gaveBack) "paid_back" else "lent"
             'B', 'F' -> "received_back"
             else -> if (f.give && !f.get && balance < -0.5) "paid_back" else "received_back"
         }
@@ -1112,12 +1118,12 @@ object LocalAdd : LocalAgent.Reader {
 
     /**
      * One short question before saving, as a careful bookkeeper asks: an entry said with "shayad", a number typed with letters
-     * ("5oo"), the very entry the last message saved, money back ten times what is owed, or a thousand times anything before.
+     * ("5oo"), money back ten times what is owed, or a thousand times anything before. The very message sent again is
+     * one more, saved at once.
      */
     private fun check(w: List<String>, typo: Boolean, saves: List<JSONObject>, c: Ctx): String? {
         if (w.any { it in doubtWords }) return "Not sure? Save it anyway?"
         if (typo) return "Did you mean " + saves.joinToString(" and ") { commas(it.optDouble("amount", it.optDouble("qty", 0.0))) } + "? Save it?"
-        if (w.none { it in againWords } && twins(saves, c)) return "That was just saved. Save it again?"
         for (e in saves) {
             val p = e.optString("person").ifBlank { null } ?: continue
             val n = e.optDouble("amount", 0.0).takeIf { it > 0 } ?: continue
@@ -1131,24 +1137,8 @@ object LocalAdd : LocalAgent.Reader {
         return null
     }
 
-    /** True when every entry of [saves] is one the last message saved: the same way, amount, person or thing, and day. */
-    private fun twins(saves: List<JSONObject>, c: Ctx): Boolean {
-        val before = c.all.filter { it.id in c.s.justSaved }
-        return before.isNotEmpty() && saves.all { e ->
-            val type = e.optString("type")
-            val way = sideOf(type)
-            val n = e.optDouble("amount", 0.0)
-            before.any { o ->
-                (if (n > 0) o.amount == n else o.qty == e.optDouble("qty", 0.0)) && o.person.trim().equals(e.optString("person").trim(), true) &&
-                    e.optString("date").ifBlank { day(c.s.now) } == day(o.date) &&
-                    if (way != 0.0) Math.signum(personEffect(o)) == way
-                    else (type == "income") == (o.type == Type.AAMDANI) && (o.item.equals(e.optString("item"), true) || o.category.label == e.optString("category"))
-            }
-        }
-    }
-
     /** The app's own check before a save ends so; "haan" to it saves the message it asked about as said. */
-    private val SURE = Regex("""Save (?:it|it again|it anyway|[\d,.]+ anyway|[\d,.]+ (?:received|paid) to settle it)\?$""")
+    private val SURE = Regex("""Save (?:it|it anyway|[\d,.]+ anyway|[\d,.]+ (?:received|paid) to settle it)\?$""")
     private val yesWords = setOf("kar", "do", "karo", "kardo", "krdo", "bilkul", "please", "again", "dobara", "sure", "yeah", "yep", "jee", "g", "haanji")
 
     /** The message the app's own check asked about, when this one says yes to it ("haan", "ok save kar do"). */
@@ -1307,11 +1297,16 @@ object LocalAdd : LocalAgent.Reader {
     private val getWords = setOf("mile", "mila", "mili", "mil", "mily", "milay", "miley", "mle", "mla", "mli", "liye", "liya", "li", "le", "lia", "lie", "lea",
         "liay", "liyay", "aaye", "aaya", "aayi", "aye", "aya", "ayi", "aai", "aae", "received", "recieved", "receive", "recieve", "got", "get", "took", "take",
         "taken", "wasool", "wasul", "vasool", "wusool", "collected", "collect", "earned", "borrowed", "borrow")
+    /** "aaya", "aayi": came, money only when an amount or a money word says so. */
+    private val cameWords = setOf("aaye", "aaya", "aayi", "aye", "aya", "ayi", "aai", "aae")
     private val inWords = setOf("mile", "mila", "mili", "mil", "mily", "milay", "miley", "aaye", "aaya", "aayi", "aye", "aya", "ayi", "aai", "received",
         "recieved", "got", "earned", "wasool", "wasul", "vasool", "kamaye", "kamaya")
     private val returnWords = setOf("wapis", "wapas", "waps", "wapsi", "vapis", "vapas", "vaapis", "waapis", "lautaye", "lotaye", "lautaya", "lotaya", "lautai",
         "lotai", "lota", "lotaa", "lauta", "return", "returned", "back", "repaid", "repay", "utaar", "utar", "utara", "utaara", "utari", "utare", "chuka",
         "chukaya", "chukaye", "chukai", "chukta", "ada")
+    /** Return words that say no giving by themselves: "wapis" needs its verb ("wapis kiye"). */
+    private val backAlone = setOf("wapis", "wapas", "waps", "wapsi", "vapis", "vapas", "vaapis", "waapis", "back", "ada")
+    private val didWords = setOf("kiye", "kiya", "kia", "ki", "kar", "kr", "kardiye", "kardiya", "krdiye", "krdiya")
     private val loanWords = setOf("udhaar", "udhar", "udaar", "udhari", "udhaari", "udar", "udhr", "udhaara", "qarz", "qarza", "karz", "karza", "qarze", "karze", "loan", "loans",
         "borrow", "borrowed", "lend", "lent")
     private val sellWords = setOf("becha", "bechi", "beche", "bechay", "bechy", "bech", "sold", "sell", "sells", "farokht")
@@ -1411,8 +1406,6 @@ object LocalAdd : LocalAgent.Reader {
         "top", "latest", "recent")
     private val biggest = setOf("bare", "bade", "bari", "bara", "bada", "barey", "barhe", "zyada", "ziada", "mehnge", "mehngi", "mehanga", "big", "biggest", "largest")
     private val doubtWords = setOf("shayad", "shaayad", "shayed", "shyd", "shayd", "maybe", "perhaps", "probably")
-    /** "500 aur diye", "phir se", "dobara": one more of the same, said on purpose. */
-    private val againWords = setOf("aur", "phir", "fir", "dobara", "dubara", "again", "another", "more", "bhi")
     /** Words that say how things are now, or always: "hai", "is", "roz", "raha". */
     private val nowWords = setOf("hai", "hain", "hy", "hen", "he", "hoon", "hun", "hu", "is", "are", "am", "has", "have", "hota", "hoti", "hote",
         "rehta", "rehti", "rehte", "raha", "rahi", "rahe", "rha", "rhi", "rhe", "roz", "rozana", "daily", "everyday", "every")

@@ -323,7 +323,9 @@ object LocalEdit : LocalAgent.Reader {
         // "aur us mein akbar ko daal do": the people part, after the account's name.
         val join = w.indices.firstOrNull { i -> i > khata && w[i] in setOf("aur", "or", "and", "jis", "with") }
         val head = if (join != null) w.subList(0, join) else w
-        val nameWords = head.filter { it !in accountFiller && it !in khataWords && it !in makeWords && it !in openWords && it !in newWords && it !in expenseWords && it !in incomeWords && it !in doWords }
+        fun nameIn(x: List<String>) = x.filter { it !in accountFiller && it !in khataWords && it !in makeWords && it !in openWords && it !in newWords && it !in expenseWords && it !in incomeWords && it !in doWords }
+        // "groceries ka alehda khata bana k us mein daal do": a name said before the account word; what follows is what to do.
+        val nameWords = nameIn(head.take(khata)).ifEmpty { nameIn(head) }
         if (nameWords.isEmpty()) return LocalAgent.Reply("What should the new account be called?")
         val name = title(nameWords.joinToString(" "))
         val tail = if (join != null) Msg(m.s, w.subList(join + 1, w.size).joinToString(" "), w.subList(join + 1, w.size).joinToString(" ")) else null
@@ -1248,7 +1250,7 @@ object LocalEdit : LocalAgent.Reader {
     private val fieldWords = setOf("amount", "raqam", "rakam", "date", "tarikh", "tareekh", "din", "rate", "qty", "count", "ginti", "tadaad", "person", "banda", "category", "item")
     private val rateWords = setOf("rate", "hisab", "hisaab", "per", "fi", "each", "har")
     private val moneyWords = setOf("rupay", "rupaye", "rupees", "rs", "pkr", "paise", "paisay", "amount", "raqam", "total", "riyal")
-    private val newWords = setOf("naya", "nya", "nia", "nayi", "naye", "new", "alag", "dusra", "doosra", "dusri", "doosri", "another", "different")
+    private val newWords = setOf("naya", "nya", "nia", "nayi", "naye", "new", "alag", "alehda", "alehdah", "alaihda", "alahida", "dusra", "doosra", "dusri", "doosri", "another", "different")
     private val markers = setOf("ko", "se", "ne", "ka", "ki", "ke", "say", "sy", "ny", "nay")
     private val giveWords = setOf("diye", "diya", "di", "dia", "diay", "dye", "gave", "given", "paid", "bheje", "bheja")
     private val takeWords = setOf("mile", "mila", "mili", "liye", "liya", "li", "lia", "received", "got", "aaye", "aaya", "aye", "aya")

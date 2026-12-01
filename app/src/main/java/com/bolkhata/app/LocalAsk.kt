@@ -215,8 +215,8 @@ object LocalAsk : LocalAgent.Reader {
         val cur = s.host.currency
         val side = when {
             // "kis se lene hain" / "kis ne dene hain": they owe the owner; "kisko dene hain": the owner owes.
-            m.has("lene") -> if (m.kisRole == "by") -1 else 1
-            m.has("dene") -> if (m.kisRole == "by") 1 else -1
+            m.has("lene") -> if (m.byOthers) -1 else 1
+            m.has("dene") -> if (m.byOthers) 1 else -1
             m.has("owe") -> if (m.iOwe) -1 else 1
             else -> usual
         }
@@ -655,6 +655,8 @@ object LocalAsk : LocalAgent.Reader {
         val kisRole = if (Regex("""\bwho\s+(?:gave|paid|sent|returned)\b""").containsMatchIn(raw)) "by"
             else canon.indexOfLast { it == "kis" }.takeIf { it >= 0 }?.let { i -> words[i].removePrefix("kis").ifBlank { words.getOrNull(i + 1) } }
                 .let { when (it) { "ne", "nay", "ny" -> "by"; "se", "sy", "say", "sey" -> "from"; "ko", "ku" -> "to"; else -> "" } }
+        /** "kis ne", "logon ne mujhe dene hain": someone besides the owner gives or takes. */
+        val byOthers = kisRole == "by" || words.indices.any { i -> i > 0 && words[i] in setOf("ne", "nay", "ny") && words[i - 1] !in setOf("main", "mai", "mein", "hum", "ham") }
         /** Saved work and goods names. */
         val known = Goods.known(entries)
         /** "biggest", "sab se bara": the highest expenses. */
@@ -761,7 +763,8 @@ object LocalAsk : LocalAgent.Reader {
         /** Every word is a day, a person, a thing, a look-up word or filler ("aur kal ka?"): no talk in it ("pakka sahi hai?"). */
         fun onlyPicks(who: Who, p: Pick) = p.talk.isEmpty() && words.indices.none { it !in used && it !in who.at && words[it].first().isDigit() }
 
-        fun aboutOwing() = has("owe", "lene", "dene") || (has("udhaar") && !has("diye", "liye")) ||
+        /** "udhaar" with money that moved ("udhaar wapis aya", "udhaar diye") asks what moved, not what is still owed. */
+        fun aboutOwing() = has("owe", "lene", "dene") || (has("udhaar") && !has("diye", "liye", "mile")) ||
             (has("balance") && (has("kis", "kaun", "sab") || book() != null)) || (book() != null && has("hisab", "kitna", "paise", "udhaar"))
 
         fun aboutCash(p: Pick) = has("cash") || Regex("""\bhath\s+(?:mein|me|main)\b|\bin\s+hand\b|\bjeb\b|\b(?:mere|hamare|apne)\s+(?:paas|pas)\b""").containsMatchIn(raw) ||

@@ -304,6 +304,16 @@ class LocalAskTest {
         assertTrue(o.card.endsWith("Total: To get 72,600 PKR"))
     }
 
+    /** "logon ne mujhe dene hain": people give, so they owe the owner; "udhaar wapis aya" is what came back, not what is owed. */
+    @Test
+    fun othersGiveAndLoansBack() {
+        says("5 people owe you 72,600 PKR.", "logon ne mujhe kitne dene hain total")
+        says("You owe 2 people 4,000 PKR.", "mujhe kitne dene hain")
+        val o = ask("kitna udhaar wapis aya")
+        assertTrue(o.told, "20000" in o.told && "72600" !in o.told)
+        assertEquals(listOf("received_back"), list(o.used("totals"), "types"))
+    }
+
     @Test
     fun whomTheOwnerOwes() = says("You owe 2 people 4,000 PKR.", "kisko paise dene hain", "whom do i owe", "who do I owe money to")
 
