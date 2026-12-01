@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -59,9 +60,10 @@ import androidx.core.view.WindowCompat
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         // The app draws under the status bar, so the theme band runs to the very top of the screen in one piece.
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        // enableEdgeToEdge gives see-through bars on every Android version without the calls Android 15 deprecated.
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
         val store = Store(this)
         store.pickCurrencyOnce(this)
         // The app's words in the chosen language (or the phone's), before the first screen is drawn.
@@ -146,8 +148,6 @@ fun App(
     val banded = header.name != "Clean" && tab in BAND_TABS
     LaunchedEffect(pageColor, dark, banded, header) {
         (context as? Activity)?.window?.let { w ->
-            @Suppress("DEPRECATION")
-            w.statusBarColor = android.graphics.Color.TRANSPARENT
             WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightStatusBars = if (banded) header.light else !dark
         }
     }
