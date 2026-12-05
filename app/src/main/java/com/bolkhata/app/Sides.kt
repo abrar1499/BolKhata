@@ -170,6 +170,22 @@ object Sides {
         return s.copy(kids = if (account == INCOME) kids else kids + (account to (kids[account].orEmpty() + names)))
     }
 
+    /** [s] with the expense things [names] put in the owner's own Expense [account] (out of any other own account). */
+    fun intoExpenseAccount(s: SideSetup, names: List<String>, account: String): SideSetup {
+        val low = names.map { it.trim().lowercase() }.toSet()
+        val own = s.books.filter { it.side == Side.EXP && !it.people }.map { it.name }.toSet()
+        val kids = s.kids.mapValues { (b, l) -> if (b in own) l.filterNot { it.trim().lowercase() in low } else l }
+        return s.copy(kids = kids + (account to (kids[account].orEmpty() + names).distinctBy { it.trim().lowercase() }))
+    }
+
+    /** The owner's own Expense accounts that are not a category (Business, Car…): their entries are saved as Other. */
+    fun ownExpenseAccounts(all: List<Entry>, setup: SideSetup): List<Book> =
+        books(Side.EXP, all, setup).filter { it.cat == null && !isAuto(it) }
+
+    /** The owner's own Expense account an Other expense sits in, so it shows by that name and not as "Other"; else null. */
+    fun ownAccountOf(e: Entry, setup: SideSetup): String? =
+        if (e.type == Type.KHARCHA && e.category == Cat.OTHER) ownThings(Side.EXP, setup)[thingName(e).lowercase()] else null
+
     /** How many of an expense account's usual things it starts with. */
     const val BASIC_THINGS = 3
 

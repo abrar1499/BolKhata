@@ -251,6 +251,10 @@ fun MoveToKhata(subtitle: String, all: List<Entry>, except: String, onMove: (kin
             .filterNot { it.equals(except, true) } },
         // "Salary" moves the names into that account; "Salary › Ali" makes the entries Ali's, inside it.
         onIncomeAccount = { a, n -> onMove("income-account", if (n == null) a else "$a › $n") },
+        // The owner's own Expense accounts (Business, Car…): "Business" or "Business › Rent".
+        ownAccounts = sides?.let { s -> Sides.ownExpenseAccounts(all, s).map { it.name } }.orEmpty(),
+        ownSubs = { a -> sides?.let { s -> Sides.ownExpenseAccounts(all, s).firstOrNull { it.name == a }?.let { b -> Sides.kids(b, all, s).map { it.name } } }.orEmpty() },
+        onOwnAccount = { a, n -> onMove("expense-account", if (n == null) a else "$a › $n") },
         subtitle = subtitle
     )
 }
@@ -298,6 +302,9 @@ fun PartyPicker(
     /** When given, Income lists these accounts (icon, name) like Expense, each opening its names ([incomeSubs]). */
     incomeAccounts: List<Pair<String, String>> = emptyList(), incomeSubs: (String) -> List<String> = { emptyList() },
     onIncomeAccount: (account: String, name: String?) -> Unit = { _, _ -> },
+    /** The owner's own Expense accounts (not a category), listed under the categories, each opening its things. */
+    ownAccounts: List<String> = emptyList(), ownSubs: (String) -> List<String> = { emptyList() },
+    onOwnAccount: (account: String, name: String?) -> Unit = { _, _ -> },
     subtitle: String = ""
 ) {
     val tabs = listOfNotNull("Party", "Business".takeIf { stockNames.isNotEmpty() }, "Income".takeIf { incomeNames.isNotEmpty() || incomeAccounts.isNotEmpty() },
@@ -308,6 +315,8 @@ fun PartyPicker(
     var picked by remember(tab) { mutableStateOf<String?>(null) }
     var pickedAcc by remember { mutableStateOf<String?>(null) }
     var pickedAccSub by remember(pickedAcc) { mutableStateOf<String?>(null) }
+    var pickedOwn by remember { mutableStateOf<String?>(null) }
+    var pickedOwnSub by remember(pickedOwn) { mutableStateOf<String?>(null) }
     val accounts = tab == "Income" && incomeAccounts.isNotEmpty()
     var query by remember(tab) { mutableStateOf("") }
     val q = query.trim()
@@ -343,11 +352,18 @@ fun PartyPicker(
                 if (tab == "Expense") LazyColumn(Modifier.padding(top = 6.dp).fillMaxWidth().heightIn(max = 260.dp)) {
                     categories.forEach { c ->
                         item(key = c.name) {
-                            KhataChoice(c.icon, c.label, c == pickedCat && pickedSub == null, c == currentCat && subs(c).isEmpty()) { pickedCat = c }
+                            KhataChoice(c.icon, c.label, c == pickedCat && pickedSub == null, c == currentCat && subs(c).isEmpty()) { pickedCat = c; pickedOwn = null }
                         }
                         // The picked category opens its sub-categories right under it.
                         if (c == pickedCat) items(subs(c), key = { c.name + "/" + it }) { s ->
                             Box(Modifier.padding(start = 26.dp)) { KhataChoice("·", s, pickedSub == s, false) { pickedSub = s } }
+                        }
+                    }
+                    // The owner's own accounts, the picked one opening its things right under it.
+                    ownAccounts.forEach { a ->
+                        item(key = "own/$a") { KhataChoice(NameIcon.of(a), a, a == pickedOwn && pickedOwnSub == null, false) { pickedOwn = a; pickedCat = null } }
+                        if (a == pickedOwn) items(ownSubs(a), key = { "own/$a/$it" }) { n ->
+                            Box(Modifier.padding(start = 26.dp)) { KhataChoice("·", n, pickedOwnSub == n, false) { pickedOwnSub = n } }
                         }
                     }
                 } else if (accounts) LazyColumn(Modifier.padding(top = 6.dp).fillMaxWidth().heightIn(max = 260.dp)) {
@@ -392,11 +408,11 @@ fun PartyPicker(
                 Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onDismiss, shape = shape, modifier = Modifier.weight(1f).height(40.dp)) { Text("Cancel") }
                     Button(
-                        enabled = if (tab == "Expense") pickedCat != null else if (accounts) pickedAcc != null else picked != null, shape = shape,
+                        enabled = if (tab == "Expense") pickedCat != null || pickedOwn != null else if (accounts) pickedAcc != null else picked != null, shape = shape,
                         colors = ButtonDefaults.buttonColors(containerColor = RedSpend), modifier = Modifier.weight(1f).height(40.dp),
                         onClick = {
                             when (tab) {
-                                "Expense" -> { val c = pickedCat ?: return@Button; pickedSub?.let { onSub(c, it) } ?: onCategory(c) }
+                                "Expense" -> pickedOwn?.let { onOwnAccount(it, pickedOwnSub) } ?: run { val c = pickedCat ?: return@Button; pickedSub?.let { onSub(c, it) } ?: onCategory(c) }
                                 "Business" -> onStock(picked ?: return@Button)
                                 "Income" -> if (accounts) onIncomeAccount(pickedAcc ?: return@Button, pickedAccSub) else onIncome(picked ?: return@Button)
                                 else -> onPick(picked ?: return@Button)

@@ -487,6 +487,25 @@ fun App(
             toast("✓ Moved ${moved.size} " + (if (moved.size == 1) "entry" else "entries") + " to $account")
             return moved.size
         }
+        // The owner's own Expense account (Business, or "Business › Rent"): the entries become Other expenses whose names
+        // sit in that account, so they show there and in the Cashbook by its name.
+        if (kind == "expense-account") {
+            val (account, name) = splitSub(t)
+            val outs = entries.filter { it.id in ids && isOutflow(it) }
+            if (outs.isEmpty()) { toast("Money in can't go to Expense"); return 0 }
+            val moved = outs.associate { e ->
+                val m = movedTo(e, entries, Cat.OTHER, false, null)
+                val n = name.ifBlank { m.item.trim().takeUnless { i -> i.isBlank() || Cat.entries.any { it.label.equals(i, true) } } ?: account }
+                e.id to withSub(m, n)
+            }
+            val after = entries.map { moved[it.id] ?: it }
+            sides = Sides.intoExpenseAccount(sides, moved.values.map { Sides.thingName(it) }.distinctBy { it.lowercase() }, account)
+            store.saveSides(sides)
+            store.recordMove(entries, after)?.let { save(after) }
+            val skipped = ids.size - outs.size
+            toast("✓ Moved ${outs.size} " + (if (outs.size == 1) "entry" else "entries") + " to $account" + (if (skipped > 0) " ($skipped skipped)" else ""))
+            return outs.size
+        }
         // "Transport › Petrol": the category, and the sub-category that becomes the entry's item.
         val (catLabel, sub) = if (kind == "expense") splitSub(t) else t to ""
         val cat = if (kind == "expense") Cat.entries.firstOrNull { it.label.equals(catLabel, true) } ?: return 0 else null
