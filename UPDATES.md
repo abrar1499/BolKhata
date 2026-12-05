@@ -8,6 +8,9 @@ Every session adds its work here. Before the next release, everything below must
       done plans and wages read right.
 - [ ] **Edge-to-edge for Android 15** — branch `edge-to-edge`, commit `2adb825` (only `MainActivity.kt`):
       `enableEdgeToEdge()`, no deprecated `statusBarColor` / `setDecorFitsSystemWindows`. Clears the two Play Console warnings.
+- [ ] **Own Expense accounts (5 Dec 2026)** — branch `ccr-cf5f0ea4-ferqxw`, commit `5b2b54e`: a new Expense account the app
+      did not have showed as "Other" in the Cashbook and was missing from the Move list. Now the Cashbook names the account
+      and Move lists it (with its things).
 
 ## Must be carried into the release branch (already on `main`, a release would erase them)
 - [ ] Website: `docs/index.html`, `docs/sitemap.xml`, `docs/site/` (whole folder)
