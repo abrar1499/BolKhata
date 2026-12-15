@@ -13,7 +13,9 @@ Every session adds its work here. Before the next release, everything below must
       and Move lists it (with its things).
 
 ## Must be carried into the release branch (already on `main`, a release would erase them)
-- [ ] Website: `docs/index.html`, `docs/sitemap.xml`, `docs/site/` (whole folder)
+- [ ] Website: `docs/index.html`, `docs/sitemap.xml`, `docs/site/` (whole folder), `docs/delete-data.html`,
+      `docs/privacy.html` (15 Dec 2026: delete-data page added; privacy says voice goes to Groq only with the person's own key).
+      Play Data safety links to `delete-data.html` — never delete it.
 - [ ] Google Search Console file: `docs/googlea83187453444988e.html` — never delete it
 - [ ] This file: `UPDATES.md`
 
