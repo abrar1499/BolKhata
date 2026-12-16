@@ -10,12 +10,22 @@ object Names {
     fun key(word: String): String {
         var w = word.lowercase().filter { it.isLetter() }
         if (w.length > 4 && (w.startsWith("al") || w.startsWith("el"))) w = w.drop(2)
-        w = w.replace("dh", "z").replace("th", "s").replace("sh", "S").replace("kh", "k").replace("gh", "g")
-            .replace("ph", "f").replace("ck", "k").replace('q', 'k').replace('c', 'k').replace('x', 'k')
-            .replace('j', 'g').replace('v', 'f').replace("ee", "i").replace("oo", "u")
+        w = sounds(w)
         // Vowels and soft letters are spelled in many ways; the consonants carry the name.
         var k = w.filter { it !in "aeiouyh" }
         if (k.length > 3 && k.endsWith("t")) k = k.dropLast(1)          // Arabic ending: "Afkaar" / "Afkarat"
         return k.fold("") { acc, ch -> if (acc.endsWith(ch)) acc else acc + ch }  // "Muhammad" / "Mohamad"
     }
+
+    /** Whether two words start with the same sound, any two vowels counting as one: "usman" / "osman", but not "aslam" / "salim". */
+    fun sameStart(a: String, b: String): Boolean {
+        val x = sounds(a.lowercase().filter { it.isLetter() }).firstOrNull() ?: return false
+        val y = sounds(b.lowercase().filter { it.isLetter() }).firstOrNull() ?: return false
+        return x == y || (x in "aeiouy" && y in "aeiouy")
+    }
+
+    /** Sounds that are written differently in English, written one way ("dh" as z, "q" as k, "ee" as i). */
+    private fun sounds(w: String) = w.replace("dh", "z").replace("th", "s").replace("sh", "S").replace("kh", "k").replace("gh", "g")
+        .replace("ph", "f").replace("ck", "k").replace('q', 'k').replace('c', 'k').replace('x', 'k')
+        .replace('j', 'g').replace('v', 'f').replace("ee", "i").replace("oo", "u")
 }

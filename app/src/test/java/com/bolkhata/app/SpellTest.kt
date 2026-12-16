@@ -38,4 +38,28 @@ class SpellTest {
     /** "kase" is as near to "kaise" (how) as to "kise" (whom): it is not guessed. */
     @Test
     fun aWordAsNearToTwoMeaningsIsLeft() = assertEquals("kase ho", Spell.fix("kase ho", names))
+
+    /** Everyday words are words themselves: "baat" is not "bata" (tell), "karachi" not "karcha", "hath" not "hata" (delete). */
+    @Test
+    fun everydayWordsStay() = listOf(
+        "koi baat nahi", "kal karachi ja raha hoon", "hisab barabar ho gaya dosti mein", "sab khairiyat hai", "eid mubarak",
+        "main 1995 mein paida hua", "class 5 mein parhta hai", "main 3 din se so nahi paya", "ghatiya app", "kamaal hai", "see you later",
+        "baad mein batata hun", "dark mode on karo", "dark theme kar do", "wah kya baat hai", "hath mein kitne paise hain", "ye entry dalni hai",
+        "aaj chutti hai", "aaj dil udaas hai", "bilal se 20 kg sariya liya 5000 ka"
+    ).forEach { assertEquals(it, Spell.fix(it, names)) }
+
+    /** Talk is not made into a look-up or an entry: a word becomes a money word only with a number or another money word said. */
+    @Test
+    fun talkIsNotPutRightIntoMoneyWords() {
+        assertEquals("ghatia app", Spell.fix("ghatia app", names))
+        assertEquals("kya bat hai", Spell.fix("kya bat hai", names))
+        assertEquals("khairiyt hai", Spell.fix("khairiyt hai", names))
+        // With money said, the same slips are put right.
+        assertEquals("hisab dikhao", Spell.fix("hisab dikhaoo", names))
+        assertEquals("zubair ne 8000 bharai ki", Spell.fix("zubair ne 8000 bhrai ki", names))
+    }
+
+    /** Where a name stands, a word that sounds like a saved name stays for the readers ("salem ko": Salim, not "salam"). */
+    @Test
+    fun aSavedNameMisspeltStays() = assertEquals("salem ko 300 diye", Spell.fix("salem ko 300 diye", names + "Salim Khan"))
 }

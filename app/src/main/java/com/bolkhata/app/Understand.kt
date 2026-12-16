@@ -44,8 +44,13 @@ object Understand {
         "hai", "hain", "kya", "kia", "hal", "haal", "kaise", "kaisa", "kaisi", "yar", "yaar", "acha", "accha", "theek", "thik",
         "han", "haan", "hello", "hey", "salam", "how", "are", "you", "what", "the", "and", "tha", "thi", "the", "mujhe", "mujh",
         "sahi", "lekin", "voice", "urdu", "english", "roman", "transaction", "transactions", "chalta", "karta", "kholo", "dikhao",
-        "batao", "kitna", "kitne", "kitni", "hua", "huwa", "tum", "aap", "mera", "meri", "mere", "apna", "apni"
+        "batao", "kitna", "kitne", "kitni", "hua", "huwa", "tum", "aap", "mera", "meri", "mere", "apna", "apni",
+        // Greetings ("assalam", "slm" sound like Salim).
+        "assalam", "asalam", "salaam", "slm", "aoa", "alaikum", "alaykum", "walaikum", "wassalam", "assalamualaikum", "janab"
     )
+
+    /** An everyday word, greeting or command that is never a person's name. */
+    fun notName(word: String) = word.lowercase() in notNames
 
     /** Common names, so a misspelled name is fixed even before it is saved ("ashrf" -> "Ashraf"). */
     private val commonNames = listOf(
@@ -120,13 +125,18 @@ object Understand {
         return counts.filterValues { it == max }.keys.toList()
     }
 
-    /** "ashrf" ~ "ashraf", "abraar" ~ "abrar", "imraan" ~ "imran": close in spelling or in sound. */
+    /**
+     * "ashrf" ~ "ashraf", "abraar" ~ "abrar", "imraan" ~ "imran": close in spelling or in sound, from the same first sound
+     * ("aslam" is not "salim"). A three-letter word only as the name without its vowels ("hmd"): "kha" is not "khan".
+     */
     fun closeName(said: String, name: String): Boolean {
         if (said == name) return true
+        if (said.length < 4) return shortFor(said, name)
         val sim = Normalizer.similarity(said, name)
         val dist = Normalizer.distance(said, name)
         val maxEdits = if (name.length <= 4) 1 else 2
-        return (sim >= 0.88 && dist <= maxEdits) || (Names.key(said).length >= 3 && Names.key(said) == Names.key(name)) || shortFor(said, name)
+        return (sim >= 0.88 && dist <= maxEdits) || (Names.key(said).length >= 3 && Names.key(said) == Names.key(name) && Names.sameStart(said, name)) ||
+            shortFor(said, name)
     }
 
     /**

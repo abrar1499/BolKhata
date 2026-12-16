@@ -41,6 +41,18 @@ class AppSettingsTest {
         assertNull(asked("petrol 60"))
     }
 
+    /** A question about a setting changes nothing; a currency is a known code or word, never any three letters. */
+    @Test
+    fun questionsAboutASettingChangeNothing() {
+        listOf("meri currency kya hai", "currency kya hai", "how to change currency", "language kaise badlein", "app ki language kya hai",
+            "kya urdu language hai", "language urdu hai kya", "chat kaise clear karte hain").forEach { assertNull(it, asked(it)) }
+        assertEquals("language=english", asked("app ki zaban english kar do"))
+        assertNull(AppSettings.currency("kya"))
+        assertNull(AppSettings.currency("how"))
+        assertNull(AppSettings.currency("all"))
+        assertEquals("JPY", AppSettings.currency("jpy"))
+    }
+
     @Test
     fun wordsForEachSetting() {
         assertEquals("SAR", AppSettings.currency("riyal"))

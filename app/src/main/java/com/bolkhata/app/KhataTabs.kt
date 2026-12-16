@@ -826,7 +826,7 @@ fun CashBookScreen(
                     pdf(PdfDoc("Cashbook", if (q.isNotBlank()) "Search: $q" else monthLabel(months, month) ?: "All",
                         listOf(fmt(hand) + cur to handWord, fmt(spentMonth) + cur to spentWord),
                         listOf(ledgerTable("", listOf("Out", "In"), list.map { e -> e to listOf(if (cashOut(e)) e.amount else 0.0, if (cashIn(e)) e.amount else 0.0) },
-                            { e -> title(e) + e.person.trim().ifBlank { e.category.label }.let { k -> if (k == title(e)) "" else " · $k" } }))))
+                            { e -> title(e) + e.person.trim().ifBlank { Sides.ownAccountOf(e, setup) ?: e.category.label }.let { k -> if (k == title(e)) "" else " · $k" } }))))
                 }) {
                     SumCard(
                         Triple(fmt(hand), handWord, if (hand < 0) RedSpend else GreenIn),
@@ -845,7 +845,7 @@ fun CashBookScreen(
                 ),
                 list.map { e ->
                     LRow(e.id, e.date, title(e), e.note, listOf(if (cashOut(e)) e.amount else 0.0, if (cashIn(e)) e.amount else 0.0), e,
-                        khata = e.person.trim().ifBlank { e.category.label }) { onEdit(e) }
+                        khata = e.person.trim().ifBlank { Sides.ownAccountOf(e, setup) ?: e.category.label }) { onEdit(e) }
                 },
                 cards = true, cash = true
             )

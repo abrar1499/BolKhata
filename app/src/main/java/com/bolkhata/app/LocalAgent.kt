@@ -42,21 +42,35 @@ object LocalAgent {
         val words: List<String> = lower.split(Regex("""[^\p{L}\p{N}.]+""")).map { it.trim('.') }.filter { it.isNotBlank() }
         /** The tools used so far for this message, in order. */
         val calls = mutableListOf<Pair<String, JSONObject>>()
+        /** True once a tool changed what is saved or the app itself (a change, a delete, an account, a setting). */
+        var acted = false
+            private set
 
-        /** This message read as [text] instead (the earlier message with the answer to the app's question in it); its tools count here. */
-        fun again(text: String): Said = Said(text, text, AiAgent.counted(text), host, now, previous, justSaved, "", recent, notes) { name, input, out ->
+        private fun used(name: String, input: JSONObject, out: String) {
             calls += name to input
+            if (name in changing && !runCatching { JSONObject(out).has("error") }.getOrDefault(false)) acted = true
             onTool(name, input, out)
         }
+
+        /** This message read as [text] instead (the earlier message with the answer to the app's question in it); its tools count here. */
+        fun again(text: String): Said = Said(text, text, AiAgent.counted(text), host, now, previous, justSaved, "", recent, notes, ::used)
 
         /** Uses one tool on the books, as the AI would. Its result as JSON; an "error" key when the tool refused. */
         fun use(name: String, input: JSONObject): JSONObject {
             val out = runCatching { AiAgent.use(name, input, host, now, notes) }.getOrElse { JSONObject().put("error", it.message ?: "failed").toString() }
-            calls += name to input
-            onTool(name, input, out)
+            used(name, input, out)
             return runCatching { JSONObject(out) }.getOrElse { JSONObject().put("text", out) }
         }
+
+        /** Shows the app's Delete / Cancel popup for [ids] ([what]: "Delete all 5 expense entries?"); nothing goes until Delete is tapped or a yes is said. */
+        fun askTrash(what: String, ids: Set<String>) {
+            host.askTrash(what, ids)
+            acted = true
+        }
     }
+
+    /** The line for talk no reader can answer (the chat passes it over quietly in live voice). */
+    const val LOST = "Sorry, I didn't get that. Try 'tea 5' or 'food this month'."
 
     /** What a reader made of the message: its sentence for the chat ("" when the card says it all), or "person|number" to ask with the option card. */
     class Reply(val text: String, val ask: String = "")
@@ -106,35 +120,53 @@ object LocalAgent {
         return roman.replaceRange(typed.range, pick)
     }
 
+    /** A dot between two words, or a word and a number ("total.expense", "Rs.250"): a space. */
+    private val glued = Regex("""(?<=\p{L})\.(?=[\p{L}\p{N}])|(?<=\p{N})\.(?=\p{L})""")
+
     /**
      * Reads one message and does it. The same answer as [AiAgent.run] gives: no sentence over a plain save, the card of a
      * look-up, the option card to ask. Null when the message was not understood (the chat then answers by its older rules).
      */
-    private val cashDot = Regex("""(?i)(?<![\p{L}])(rs|pkr|sar|inr|aed)\.(?=\d)""")
-
     fun run(
         said: String, host: AiAgent.Host, now: Long = System.currentTimeMillis(),
         roman: String = runCatching { Translit.toRoman(said) }.getOrDefault(said),
         previous: String = "", justSaved: List<String> = emptyList(), lastShown: String = "", recent: String = "",
         onTool: (name: String, input: JSONObject, result: String) -> Unit = { _, _, _ -> }
     ): AiAgent.Answer? = runCatching {
-        // "Rs.250": the amount is 250, not part of a word. The shared brain's words and misspelt words are put right first
-        // ("waips kiye": wapis kiye); saved names and things are never changed.
-        val rom = Spell.fix(Lexicon.apply(cashDot.replace(roman, "$1 ")), host.names() + host.entries().map { it.item }.distinct())
+        // A dot between words is a space ("Rs.250": the amount is 250; "total.expense"); only "2.5" keeps it. The shared brain's
+        // words and misspelt words are put right first ("waips kiye": wapis kiye); saved names and things are never changed.
+        val rom = Spell.fix(Lexicon.apply(glued.replace(roman, " ")), host.names() + host.entries().map { it.item }.distinct())
         val counted = AiAgent.counted(rom)
         val notes = AiAgent.Notes(said = (AiAgent.numbers(rom) + AiAgent.numbers(counted)).distinct(), lastShown = lastShown)
-        val s = Said(if (said == roman) rom else cashDot.replace(said, "$1 "), rom, counted, host, now, previous, justSaved, lastShown, recent, notes, onTool)
+        val s = Said(if (said == roman) rom else glued.replace(said, " "), rom, counted, host, now, previous, justSaved, lastShown, recent, notes, onTool)
         for (reader in readers) {
             val reply = reader.read(s) ?: continue
             // Only saved, all of it and nothing to ask: the Saved card says it, no sentence over it.
             val onlySaved = notes.added.isNotEmpty() && notes.skipped == 0 && s.calls.all { it.first == "add_entries" } && '?' !in reply.text
             return@runCatching AiAgent.Answer(
                 if (onlySaved) "" else AiAgent.roman(reply.text), notes.added.toList(), notes.card, notes.listIds, notes.filter,
-                ask = reply.ask.ifBlank { notes.ask }
+                ask = reply.ask.ifBlank { notes.ask }, acted = s.acted
             )
         }
         null
     }.getOrNull()
+
+    /** The tools that change what is saved or the app itself; the others only look. */
+    private val changing = setOf("update_entries", "delete_entries", "restore_entries", "put_in_account", "add_account", "rename_person", "app_setting", "make_pdf")
+    private val hello = setOf("Good, you?", "Hi! How can I help?", "Great! How can I help?")
+
+    /**
+     * True when the AI should answer instead of [mine], the app's own answer to [said]: the app's sentences are English, so talk
+     * and a total in words come from the AI in the person's own language, as does a search that found nothing. Never once the
+     * app saved, changed or deleted something: that is done, and a second reader would do it again on the next entry.
+     */
+    fun weak(mine: AiAgent.Answer, said: String, roman: String): Boolean {
+        if (mine.added.isNotEmpty() || mine.acted) return false
+        val shown = mine.card.ifBlank { mine.text }
+        val talk = NativeChatEngine.isSmallTalk(roman) && roman.trim().split(Regex("""\s+""")).size <= 4
+        val foreign = mine.card.isBlank() && mine.ask.isBlank() && !talk
+        return foreign || shown.startsWith("Nothing found") || (shown in hello && said.trim().split(Regex("""\s+""")).size > 3)
+    }
 }
 
 /** Greetings, "kaise ho", thanks, "acha": a short friendly answer, nothing saved. */
@@ -144,10 +176,18 @@ object LocalTalk : LocalAgent.Reader {
     /** Words of a how-to question or a task: "delete kaise karte hain" is not "kaise ho". */
     private val doing = setOf("kar", "karte", "karti", "karna", "karun", "karoon", "karen", "karein", "kare", "karu", "karoo", "delete", "add", "save",
         "entry", "entries", "edit", "change", "likhna", "likhun", "hisab", "khata", "pdf", "report")
+    /** Praise of someone in an account ("nargis bahut achi customer hai", "hamid is a good worker"): talk, never a new account. */
+    private val praise = setOf("acha", "achi", "ache", "achha", "achhi", "achhe", "accha", "acchi", "acche", "good", "best", "great", "nice", "mehnati",
+        "imandar", "honest", "hardworking", "reliable", "zabardast", "behtareen", "kamal")
+    private val roles = setOf("customer", "customers", "grahak", "gahak", "client", "worker", "workers", "staff", "mazdoor", "karigar", "supplier",
+        "dealer", "vendor", "employee", "banda", "bandi", "insaan", "admi", "person")
+    /** Words that do put someone in an account ("staff mein daal do", "naya customer"). */
+    private val putting = setOf("daal", "dal", "dalo", "daalo", "daldo", "daaldo", "rakh", "rakho", "bana", "banao", "put", "make", "naya", "nayi", "new")
 
     override fun read(s: LocalAgent.Said): LocalAgent.Reply? = when {
         s.lastShown.trim().let { it.endsWith("?") || it.endsWith("or say yes.") } && s.words.all { it in nods } -> null
         s.words.any { it in doing } -> null
+        s.words.any { it in praise } && s.words.any { it in roles } && s.words.none { it in putting || it.any(Char::isDigit) } -> LocalAgent.Reply("Good to hear!")
         !NativeChatEngine.isSmallTalk(s.roman, s.now) -> null
         else -> LocalAgent.Reply(NativeChatEngine.interpret(s.roman, emptyList(), now = s.now).reply)
     }

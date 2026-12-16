@@ -86,7 +86,7 @@ object Normalizer {
     private val keep = setOf(
         "ka", "ki", "ke", "ko", "se", "ne", "me", "mein", "main", "par", "pe", "aur", "or", "hai", "hain", "tha", "thi", "the",
         "wala", "wali", "wale", "ek", "do", "sab", "kuch", "bhi", "nahi", "nhi", "na", "haan", "han", "to", "toh", "is", "us",
-        "liye", "lye", "diye", "kiye", "kiya", "karwaya", "riyal", "riyals", "rupay", "rupees", "rs", "sar", "sr", "dirham", "aed", "pkr", "inr", "usd"
+        "liye", "lye", "diye", "kiye", "kiya", "karwaya", "khatam", "khtam", "khatm", "riyal", "riyals", "rupay", "rupees", "rs", "sar", "sr", "dirham", "aed", "pkr", "inr", "usd"
     )
 
     /** Known words a close misspelling can be corrected to (beyond the variants above). */
@@ -277,9 +277,11 @@ object Normalizer {
             .replace(Regex("([,;?!])"), " $1 ")
             .replace(Regex("[^\\p{L}\\p{N}.:/\\-,;?! ]"), " ")
         var words = spaced.split(Regex("\\s+")).filter { it.isNotBlank() }.map { if (it.length > 1) it.trim('.', '-') else it }.filter { it.isNotBlank() }
-        // 1. Learned fixes and spelling variants.
+        // 1. Learned fixes and spelling variants. With a number, "hisab" is a rate or an account ("1100 ke hisab se",
+        // "10000 diye hisab mein"), never a report.
+        val counted = words.any { w -> w.any(Char::isDigit) }
         words = words.map { w ->
-            val fixed = learned[w] ?: if (w in nameWords) w else variants[w]
+            val fixed = learned[w] ?: if (w in nameWords || (counted && variants[w] == "summary" && w != "report")) w else variants[w]
             if (fixed != null && fixed != w) { fixes += w to fixed; fixed } else w
         }
         // 2. Numbers said as words.

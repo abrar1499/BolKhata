@@ -47,7 +47,9 @@ object AiAgent {
         /** What the app may remember from this answer (see [lesson]); "" when it is not something to learn. */
         val lesson: String = "", val shape: String = "", val words: Map<String, String> = emptyMap(),
         /** "person|number" when the AI could not tell what happened: the chat shows the option card (see [Ask]). */
-        val ask: String = "")
+        val ask: String = "",
+        /** The app's own assistant changed what is saved or the app itself for this answer (see [LocalAgent.weak]). */
+        val acted: Boolean = false)
 
     /** What the tools of one message leave for the chat: saved entries and the card to show. */
     class Notes(val added: MutableList<String> = mutableListOf(), var card: String = "", var listIds: List<String> = emptyList(),
@@ -831,7 +833,8 @@ object AiAgent {
     /** The saved entries a tool's filter picks, newest first. */
     private fun pick(o: JSONObject, host: Host, now: Long): List<Entry> = Query.select(host.entries(), filterOf(o, now)).sortedByDescending { it.date }
 
-    private fun filterOf(o: JSONObject, now: Long): Query.Filter {
+    /** The records filter a tool's picking fields mean ([LocalAsk] ranks and leaves out entries with it). */
+    fun filterOf(o: JSONObject, now: Long): Query.Filter {
         fun day(key: String, end: Boolean) = runCatching { dayFmt.parse(o.optString(key).trim())!!.time + if (end) 86_400_000L - 1 else 0 }.getOrNull()
         fun amount(key: String) = if (o.has(key)) o.optDouble(key).takeIf { !it.isNaN() } else null
         return Query.Filter(

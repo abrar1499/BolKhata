@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -59,9 +60,10 @@ import androidx.core.view.WindowCompat
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         // The app draws under the status bar, so the theme band runs to the very top of the screen in one piece.
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        // enableEdgeToEdge gives see-through bars on every Android version without the calls Android 15 deprecated.
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
         val store = Store(this)
         store.pickCurrencyOnce(this)
         // The app's words in the chosen language (or the phone's), before the first screen is drawn.
@@ -146,8 +148,6 @@ fun App(
     val banded = header.name != "Clean" && tab in BAND_TABS
     LaunchedEffect(pageColor, dark, banded, header) {
         (context as? Activity)?.window?.let { w ->
-            @Suppress("DEPRECATION")
-            w.statusBarColor = android.graphics.Color.TRANSPARENT
             WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightStatusBars = if (banded) header.light else !dark
         }
     }
@@ -388,6 +388,7 @@ fun App(
     }
 
     fun save(list: List<Entry>) {
+        Track.saved(context, entries, list)
         entries = list
         store.save(list)
     }
@@ -486,6 +487,25 @@ fun App(
             store.saveSides(sides)
             toast("✓ Moved ${moved.size} " + (if (moved.size == 1) "entry" else "entries") + " to $account")
             return moved.size
+        }
+        // The owner's own Expense account (Business, or "Business › Rent"): the entries become Other expenses whose names
+        // sit in that account, so they show there and in the Cashbook by its name.
+        if (kind == "expense-account") {
+            val (account, name) = splitSub(t)
+            val outs = entries.filter { it.id in ids && isOutflow(it) }
+            if (outs.isEmpty()) { toast("Money in can't go to Expense"); return 0 }
+            val moved = outs.associate { e ->
+                val m = movedTo(e, entries, Cat.OTHER, false, null)
+                val n = name.ifBlank { m.item.trim().takeUnless { i -> i.isBlank() || Cat.entries.any { it.label.equals(i, true) } } ?: account }
+                e.id to withSub(m, n)
+            }
+            val after = entries.map { moved[it.id] ?: it }
+            sides = Sides.intoExpenseAccount(sides, moved.values.map { Sides.thingName(it) }.distinctBy { it.lowercase() }, account)
+            store.saveSides(sides)
+            store.recordMove(entries, after)?.let { save(after) }
+            val skipped = ids.size - outs.size
+            toast("✓ Moved ${outs.size} " + (if (outs.size == 1) "entry" else "entries") + " to $account" + (if (skipped > 0) " ($skipped skipped)" else ""))
+            return outs.size
         }
         // "Transport › Petrol": the category, and the sub-category that becomes the entry's item.
         val (catLabel, sub) = if (kind == "expense") splitSub(t) else t to ""
@@ -1466,13 +1486,9 @@ fun App(
                     }.getOrNull()
                     // A question the app only half knows ("namaz ka time kya hai" read as a search that found nothing, "chai kaise
                     // banate hain" as a greeting) goes to the AI when one can answer: it answers any question.
-                    val shown = mine?.card?.ifBlank { mine.text }.orEmpty()
                     // The app's own words are English: its plain answers (talk, a total in words) come from the AI, which answers in
-                    // the language the person typed (Roman Urdu, Urdu, French…); cards and saves stay the app's.
-                    val talk = NativeChatEngine.isSmallTalk(roman) && roman.trim().split(Regex("""\s+""")).size <= 4
-                    val foreign = mine != null && mine.added.isEmpty() && mine.card.isBlank() && mine.ask.isBlank() && !talk
-                    val weak = mine != null && mine.added.isEmpty() && (foreign || shown.startsWith("Nothing found") ||
-                        (shown in setOf("Good, you?", "Hi! How can I help?", "Great! How can I help?") && text.trim().split(Regex("""\s+""")).size > 3))
+                    // the language the person typed (Roman Urdu, Urdu, French…); cards, saves and changes stay the app's.
+                    val weak = mine != null && LocalAgent.weak(mine, text, roman)
                     val aiReady = !noAi && Ai.chain.any { (k, _) -> (Ai.restUntil[Ai.provider(k)?.name.orEmpty()] ?: 0L) <= System.currentTimeMillis() }
                     if (mine != null && !(weak && aiReady)) {
                         aiHeard[0] = null
