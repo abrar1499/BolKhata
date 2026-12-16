@@ -388,6 +388,7 @@ fun App(
     }
 
     fun save(list: List<Entry>) {
+        Track.saved(context, entries, list)
         entries = list
         store.save(list)
     }

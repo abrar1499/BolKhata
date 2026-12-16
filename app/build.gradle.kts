@@ -4,6 +4,8 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    // Reads app/google-services.json (the Firebase project "Smart Expense").
+    id("com.google.gms.google-services")
 }
 
 // The release number: CI sets APP_VERSION to the last published release + 1, so releases go 295, 296, ...
@@ -122,6 +124,11 @@ dependencies {
     implementation("com.android.billingclient:billing:8.0.0")
     // Google's consent form for ads where the law asks for it (Europe, UK).
     implementation("com.google.android.ump:user-messaging-platform:3.1.0")
+    // Firebase Analytics: "first_entry" tells Google Ads which installs really use the app (see Track.kt).
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-analytics")
+    // Google Play's own review card, asked once after some use (see Track.kt).
+    implementation("com.google.android.play:review:2.0.2")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")

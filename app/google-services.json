@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "710616944473",
+    "project_id": "smart-expense-72e78",
+    "storage_bucket": "smart-expense-72e78.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:710616944473:android:6a239063bd9b82b78a0648",
+        "android_client_info": {
+          "package_name": "com.bolkhata.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBz5Q923KnwE-LPZ3Nlp4OE67EAjVTvxvU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:710616944473:android:d4736d518327030c8a0648",
+        "android_client_info": {
+          "package_name": "com.bolkhata.app.play"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBz5Q923KnwE-LPZ3Nlp4OE67EAjVTvxvU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
