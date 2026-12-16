@@ -12,6 +12,11 @@ Every session adds its work here. Before the next release, everything below must
       did not have showed as "Other" in the Cashbook and was missing from the Move list. Now the Cashbook names the account
       and Move lists it (with its things).
 
+- [ ] **Firebase + review card (16 Dec 2026)** — branch `ccr-cf5f0ea4-ferqxw`, commit `2ecc399`: `Track.kt` sends the
+  Firebase Analytics event `first_entry` the first time an entry is saved; the Play build asks for Google Play's review
+  card once (10 entries, 3 days). Firebase project `smart-expense-72e78` (`app/google-services.json`). After release:
+  mark `first_entry` as a key event, import it into Google Ads, new App campaign bidding on it.
+
 ## Must be carried into the release branch (already on `main`, a release would erase them)
 - [ ] Website: `docs/index.html`, `docs/sitemap.xml`, `docs/site/` (whole folder), `docs/delete-data.html`,
       `docs/privacy.html` (15 Dec 2026: delete-data page added; privacy says voice goes to Groq only with the person's own key).
@@ -26,12 +31,12 @@ Every session adds its work here. Before the next release, everything below must
       (mic source `MIC` instead of `VOICE_COMMUNICATION`; shorter silence wait). Ask the owner before including it.
 
 ## Ideas (not started)
-- [ ] In-app rating prompt (Google Play In-App Review) after the person has saved some entries.
 - [ ] Ask "already saved?" when the same amount is saved under another name on the same day.
 
 ## Play Console, at release time
 - [ ] New "What's new" text (the live one is old).
-- [ ] Check the Data safety form matches what the app and its ads SDK really collect and share.
+- [ ] Check the Data safety form matches what the app and its ads SDK really collect and share (now also Firebase
+  Analytics: App interactions, Device IDs, purpose Analytics).
 
 ## Done (no release needed)
 - Store listing: new screenshots (5, English, white), "No ads" removed, name "Smart Expense: Khata Cashbook",
